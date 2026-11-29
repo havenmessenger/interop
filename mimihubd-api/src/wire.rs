@@ -221,6 +221,123 @@ pub struct Count {
     pub count: usize,
 }
 
+/// `keyMaterial`: the client's `KeyMaterialRequest`, signed with its MLS key, base64. The lane answers it for a room
+/// hosted at this hub and sends it to the room's hub otherwise. Its answer is a [`KeyMaterialLaneAnswer`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyMaterialLaneRequest {
+    pub request: String,
+}
+
+/// The `KeyMaterialResponse` the room's hub answered, base64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyMaterialLaneAnswer {
+    pub response: String,
+}
+
+/// `consent`: the user's decision on who may fetch their KeyPackages. It names one requesting user (`requester`) or,
+/// where the hub's policy allows it, every user of a provider (`provider`), optionally for one room; `decision` is
+/// `grant` or `revoke`. Its answer is a [`Notified`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecideConsentRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    pub decision: String,
+}
+
+/// Whether the requester's provider took the decision; false when nothing was sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notified {
+    pub notified: bool,
+}
+
+/// `requestConsent`: the user asks `target` for consent to fetch the target's KeyPackages, optionally for one room;
+/// `cancel` withdraws an earlier request. Its answer is a [`Delivered`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestConsentRequest {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    #[serde(default)]
+    pub cancel: bool,
+}
+
+/// Whether the target's provider took the request: true for a target of this provider, where it is recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delivered {
+    pub delivered: bool,
+}
+
+/// `consentRequests`: a page of the requests made of the user and still pending, after `after`, oldest first. Its
+/// answer is a [`ConsentRequests`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentRequestsQuery {
+    #[serde(default)]
+    pub after: i64,
+    #[serde(default = "ConsentRequestsQuery::default_limit")]
+    pub limit: usize,
+}
+
+impl ConsentRequestsQuery {
+    /// The most requests one answer lists.
+    // LIMIT-REASON: page: one answer stays small; the client pages on with `after`
+    pub const MAX_LIMIT: usize = 100;
+
+    fn default_limit() -> usize {
+        Self::MAX_LIMIT
+    }
+}
+
+/// The requests made of the user and still pending.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsentRequests {
+    pub requests: Vec<ConsentRequestItem>,
+}
+
+/// One pending request: its sequence, who asked, the room it is for when it names one, and when it was made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsentRequestItem {
+    pub seq: i64,
+    pub requester: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    pub at: u64,
+}
+
+/// The body of a call that takes no arguments (`consentReceived`, `optOut`): an empty object.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmptyRequest {}
+
+/// `consentReceived`'s answer: the grants the user holds from users of other providers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsentGrants {
+    pub grants: Vec<ConsentGrantItem>,
+}
+
+/// One grant the user holds: who granted it, the room it is for when it names one, and when it was granted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsentGrantItem {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    pub at: u64,
+}
+
+/// `optOut`'s answer: the KeyPackages withdrawn and the consent decisions and requests cleared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptedOut {
+    pub count: usize,
+    pub cleared: usize,
+}
+
 #[cfg(test)]
 #[path = "wire_tests.rs"]
 mod tests;

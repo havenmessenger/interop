@@ -5,33 +5,14 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use serde::{Deserialize, Serialize};
+use mimihubd_api::wire::{
+    ConsentGrantItem, ConsentGrants, ConsentRequestItem, ConsentRequests, ConsentRequestsQuery,
+    DecideConsentRequest, Delivered, EmptyRequest, Notified, OptedOut, RequestConsentRequest,
+};
 
 use super::{internal, now_unix, parse, LaneState};
 use crate::client_lane::LaneUser;
 use crate::client_lane_consent::{ConsentMessage, ConsentRequester, LaneConsentRefusal};
-
-/// The most requests one `consentRequests` answer lists.
-// LIMIT-REASON: page: one answer stays small; the client pages on with `after`
-const MAX_REQUESTS_PAGE: usize = 100;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DecideRequest {
-    #[serde(default)]
-    requester: Option<String>,
-    #[serde(default)]
-    provider: Option<String>,
-    #[serde(default)]
-    room: Option<String>,
-    decision: String,
-}
-
-#[derive(Serialize)]
-struct Notified {
-    /// Whether the requester's provider took the decision; false when nothing was sent.
-    notified: bool,
-}
 
 fn refused(refusal: LaneConsentRefusal) -> Response {
     match refusal {
@@ -90,7 +71,7 @@ pub(super) async fn consent(
     Extension(user): Extension<LaneUser>,
     body: Bytes,
 ) -> Response {
-    let Some(request) = parse::<DecideRequest>(&body) else {
+    let Some(request) = parse::<DecideConsentRequest>(&body) else {
         return crate::problem::MALFORMED_REQUEST.response();
     };
     let grant = match request.decision.as_str() {
@@ -122,29 +103,13 @@ pub(super) async fn consent(
     Json(Notified { notified }).into_response()
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AskRequest {
-    target: String,
-    #[serde(default)]
-    room: Option<String>,
-    #[serde(default)]
-    cancel: bool,
-}
-
-#[derive(Serialize)]
-struct Delivered {
-    /// Whether the target's provider took the request: true for a target of this provider, where it is recorded.
-    delivered: bool,
-}
-
 /// `requestConsent`: the user asks a user for consent, or cancels that request.
 pub(super) async fn request_consent(
     State(state): State<LaneState>,
     Extension(user): Extension<LaneUser>,
     body: Bytes,
 ) -> Response {
-    let Some(request) = parse::<AskRequest>(&body) else {
+    let Some(request) = parse::<RequestConsentRequest>(&body) else {
         return crate::problem::MALFORMED_REQUEST.response();
     };
     let asked = crate::http::lock(&state.provider).lane_request_consent(
@@ -163,53 +128,26 @@ pub(super) async fn request_consent(
     Json(Delivered { delivered }).into_response()
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RequestsQuery {
-    #[serde(default)]
-    after: i64,
-    #[serde(default = "default_page")]
-    limit: usize,
-}
-
-fn default_page() -> usize {
-    MAX_REQUESTS_PAGE
-}
-
-#[derive(Serialize)]
-struct Requests {
-    requests: Vec<RequestItem>,
-}
-
-#[derive(Serialize)]
-struct RequestItem {
-    seq: i64,
-    requester: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    room: Option<String>,
-    at: u64,
-}
-
 /// `consentRequests`: the requests made of the user and still pending, oldest first.
 pub(super) async fn consent_requests(
     State(state): State<LaneState>,
     Extension(user): Extension<LaneUser>,
     body: Bytes,
 ) -> Response {
-    let Some(query) = parse::<RequestsQuery>(&body) else {
+    let Some(query) = parse::<ConsentRequestsQuery>(&body) else {
         return crate::problem::MALFORMED_REQUEST.response();
     };
     let listed = crate::http::lock(&state.provider).lane_consent_requests(
         &user.user,
         query.after,
-        query.limit.min(MAX_REQUESTS_PAGE),
+        query.limit.min(ConsentRequestsQuery::MAX_LIMIT),
         now_unix(),
     );
     match listed {
-        Ok(requests) => Json(Requests {
+        Ok(requests) => Json(ConsentRequests {
             requests: requests
                 .into_iter()
-                .map(|request| RequestItem {
+                .map(|request| ConsentRequestItem {
                     seq: request.seq,
                     requester: request.requester,
                     room: request.room,
@@ -222,37 +160,20 @@ pub(super) async fn consent_requests(
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Empty {}
-
-#[derive(Serialize)]
-struct Grants {
-    grants: Vec<GrantItem>,
-}
-
-#[derive(Serialize)]
-struct GrantItem {
-    target: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    room: Option<String>,
-    at: u64,
-}
-
 /// `consentReceived`: the grants the user holds from other users.
 pub(super) async fn consent_received(
     State(state): State<LaneState>,
     Extension(user): Extension<LaneUser>,
     body: Bytes,
 ) -> Response {
-    if parse::<Empty>(&body).is_none() {
+    if parse::<EmptyRequest>(&body).is_none() {
         return crate::problem::MALFORMED_REQUEST.response();
     }
     match crate::http::lock(&state.provider).lane_consent_received(&user.user) {
-        Ok(grants) => Json(Grants {
+        Ok(grants) => Json(ConsentGrants {
             grants: grants
                 .into_iter()
-                .map(|grant| GrantItem {
+                .map(|grant| ConsentGrantItem {
                     target: grant.target,
                     room: grant.room,
                     at: grant.at,
@@ -264,21 +185,13 @@ pub(super) async fn consent_received(
     }
 }
 
-#[derive(Serialize)]
-struct OptedOut {
-    /// KeyPackages withdrawn.
-    count: usize,
-    /// Consent decisions and requests cleared.
-    cleared: usize,
-}
-
 /// `optOut`: the user leaves MIMI here: their KeyPackages are withdrawn and their consent cleared, as the policy says.
 pub(super) async fn opt_out(
     State(state): State<LaneState>,
     Extension(user): Extension<LaneUser>,
     body: Bytes,
 ) -> Response {
-    if parse::<Empty>(&body).is_none() {
+    if parse::<EmptyRequest>(&body).is_none() {
         return crate::problem::MALFORMED_REQUEST.response();
     }
     match crate::http::lock(&state.provider).lane_opt_out(&user.user) {

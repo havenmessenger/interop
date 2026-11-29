@@ -17,6 +17,7 @@ use axum::{
 };
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use mimihubd_api::wire::{KeyMaterialLaneAnswer, KeyMaterialLaneRequest};
 use serde::{Deserialize, Serialize};
 
 use crate::client_lane::{ClientLaneAuth, LaneUser};
@@ -644,19 +645,6 @@ async fn relay_update(state: &LaneState, hub: &str, room: &str, update: Vec<u8>)
             crate::problem::UPSTREAM_FAILED.response()
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KeyMaterialLaneRequest {
-    /// The client's `KeyMaterialRequest`, signed with its MLS key.
-    request: String,
-}
-
-#[derive(Serialize)]
-struct KeyMaterialLaneAnswer {
-    /// The `KeyMaterialResponse`, as the room's hub answered it.
-    response: String,
 }
 
 /// KeyPackages for the user to add someone to a room, fetched through the room's hub (protocol-07 §5.2): answered

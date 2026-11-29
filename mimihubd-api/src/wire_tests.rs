@@ -48,3 +48,67 @@ fn requests_are_strict_and_answers_are_not() {
     assert_eq!(info.delivery, Delivery::Events);
     assert_eq!(info.stream.unwrap().last_seq, 2);
 }
+
+/// Each consent and keyMaterial body of the client lane, as the hub writes it and reads it: one fixture per body,
+/// written back byte for byte, so the library and the hub cannot disagree on a field's name or form.
+#[test]
+fn the_consent_and_key_material_bodies_read_and_write_as_the_hub_does() {
+    fn round_trip<T: serde::Serialize + serde::de::DeserializeOwned>(json: &str) {
+        let read: T = serde_json::from_str(json)
+            .unwrap_or_else(|error| panic!("PLANT-LANE-BODY: {json} does not read: {error}"));
+        assert_eq!(
+            serde_json::to_string(&read).unwrap(),
+            json,
+            "PLANT-LANE-BODY: {json} is written back differently"
+        );
+    }
+    round_trip::<KeyMaterialLaneRequest>(r#"{"request":"AAEC"}"#);
+    round_trip::<KeyMaterialLaneAnswer>(r#"{"response":"AAEC"}"#);
+    round_trip::<DecideConsentRequest>(
+        r#"{"requester":"mimi://other.example/u/c","room":"mimi://example.com/r/1f","decision":"grant"}"#,
+    );
+    round_trip::<DecideConsentRequest>(r#"{"provider":"other.example","decision":"revoke"}"#);
+    round_trip::<Notified>(r#"{"notified":true}"#);
+    round_trip::<RequestConsentRequest>(
+        r#"{"target":"mimi://other.example/u/c","room":"mimi://example.com/r/1f","cancel":false}"#,
+    );
+    round_trip::<Delivered>(r#"{"delivered":false}"#);
+    round_trip::<ConsentRequestsQuery>(r#"{"after":41,"limit":10}"#);
+    round_trip::<ConsentRequests>(
+        r#"{"requests":[{"seq":42,"requester":"mimi://other.example/u/c","room":"mimi://example.com/r/1f","at":1767225600},{"seq":43,"requester":"mimi://other.example/u/d","at":1767225601}]}"#,
+    );
+    round_trip::<EmptyRequest>("{}");
+    round_trip::<ConsentGrants>(
+        r#"{"grants":[{"target":"mimi://other.example/u/c","at":1767225600}]}"#,
+    );
+    round_trip::<OptedOut>(r#"{"count":3,"cleared":2}"#);
+}
+
+/// What the hub takes without its optional fields still reads, with the hub's defaults; a field the hub does not know
+/// is refused.
+#[test]
+fn the_consent_bodies_take_their_short_forms_and_refuse_unknown_fields() {
+    let ask: RequestConsentRequest =
+        serde_json::from_str(r#"{"target":"mimi://other.example/u/c"}"#).unwrap();
+    assert_eq!((ask.room, ask.cancel), (None, false));
+    let page: ConsentRequestsQuery = serde_json::from_str("{}").unwrap();
+    assert_eq!(
+        (page.after, page.limit),
+        (0, ConsentRequestsQuery::MAX_LIMIT)
+    );
+    let decide: DecideConsentRequest =
+        serde_json::from_str(r#"{"requester":"mimi://other.example/u/c","decision":"grant"}"#)
+            .unwrap();
+    assert_eq!((decide.provider, decide.room), (None, None));
+    for unknown in [
+        r#"{"target":"mimi://other.example/u/c","why":"x"}"#,
+        r#"{"targetUser":"mimi://other.example/u/c"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<RequestConsentRequest>(unknown).is_err(),
+            "{unknown}"
+        );
+    }
+    assert!(serde_json::from_str::<EmptyRequest>(r#"{"x":1}"#).is_err());
+    assert!(serde_json::from_str::<KeyMaterialLaneRequest>(r#"{"req":"AAEC"}"#).is_err());
+}
