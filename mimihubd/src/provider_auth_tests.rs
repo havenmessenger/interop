@@ -37,7 +37,6 @@ fn key_file(test: &str) -> (PeerKeys, std::path::PathBuf) {
 
 /// Every route this hub serves, with a concrete path and its method.
 const ROUTES: &[(&str, &str)] = &[
-    ("GET", "/mimi/v1/keyMaterial"),
     ("POST", "/mimi/v1/keyMaterial/ingest"),
     ("POST", "/mimi/v1/notify"),
     ("POST", "/mimi/v1/welcome/ingest"),

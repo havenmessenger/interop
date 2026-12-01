@@ -87,6 +87,96 @@ async fn a_requirement_no_key_package_meets_is_no_compatible_material_and_takes_
     );
 }
 
+/// A peer's GET for a user's KeyPackage by name.
+fn get_by_name(path: &str) -> Request<Body> {
+    Request::builder()
+        .method("GET")
+        .extension(crate::peer::PeerCert(Some(
+            crate::peer::PeerIdentity::signed("a.example"),
+        )))
+        .uri(path)
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// A peer cannot take a KeyPackage by naming a user: the peer listener serves no such route, and the answer is the
+/// one any unknown route gets, so it says nothing about the user either. The KeyPackage is still there for the wire
+/// route, once the user has consented. Revert check: mount `GET /mimi/v1/keyMaterial` on the peer router again, and
+/// the answer is the KeyPackage.
+#[tokio::test]
+async fn a_peer_cannot_take_a_key_package_by_naming_a_user() {
+    let (router, p) = app();
+    p.lock()
+        .unwrap()
+        .add_key_package("bob", &real_keypackage(), now_unix() + 100)
+        .unwrap();
+    let by_name = router
+        .clone()
+        .oneshot(get_by_name("/mimi/v1/keyMaterial?user=bob"))
+        .await
+        .unwrap();
+    let unknown = router
+        .clone()
+        .oneshot(get_by_name("/mimi/v1/noSuchRoute?user=bob"))
+        .await
+        .unwrap();
+    assert_eq!(by_name.status(), unknown.status());
+    assert_eq!(by_name.status(), StatusCode::NOT_FOUND);
+    let by_name = by_name.into_body().collect().await.unwrap().to_bytes();
+    let unknown = unknown.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        by_name, unknown,
+        "the answer is an unknown route's, byte for byte"
+    );
+    granted(&p);
+    let answer = ask(router, RequiredCapabilitiesExtension::default()).await;
+    assert!(
+        matches!(answer, KeyMaterialResponse::Success { .. }),
+        "the KeyPackage was not taken: {answer:?}"
+    );
+}
+
+/// With no consent on record, the wire route answers noConsent and takes nothing: the user's KeyPackage is served once
+/// they consent.
+#[tokio::test]
+async fn with_no_consent_the_wire_route_takes_nothing() {
+    let (router, p) = app();
+    p.lock()
+        .unwrap()
+        .add_key_package("bob", &real_keypackage(), now_unix() + 100)
+        .unwrap();
+    let answer = ask(router.clone(), RequiredCapabilitiesExtension::default()).await;
+    let refused = match &answer {
+        KeyMaterialResponse::Denied { code, .. } => *code == KeyMaterialUserCode::NoConsent,
+        KeyMaterialResponse::Clients { user_status, .. } => {
+            *user_status == KeyMaterialUserCode::NoConsent
+        }
+        _ => false,
+    };
+    assert!(refused, "{answer:?}");
+    granted(&p);
+    let answer = ask(router, RequiredCapabilitiesExtension::default()).await;
+    assert!(
+        matches!(answer, KeyMaterialResponse::Success { .. }),
+        "{answer:?}"
+    );
+}
+
+/// The directory advertises only what is served: keyMaterial by its wire route, never by name.
+#[tokio::test]
+async fn the_directory_names_no_key_material_by_name() {
+    let (_router, p) = app();
+    let document = p.lock().unwrap().directory();
+    assert!(
+        document["endpoints"].get("keyMaterial").is_none(),
+        "{document}"
+    );
+    assert_eq!(
+        document["wireEndpoints"]["keyMaterial"],
+        "/mimi/pl/keyMaterial/{targetUser}"
+    );
+}
+
 #[tokio::test]
 async fn a_user_with_no_key_packages_is_still_exhausted() {
     let (router, p) = app();

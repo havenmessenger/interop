@@ -1,7 +1,6 @@
 {
     "endpoints": {
         "identifierQuery": "/mimi/v1/identifierQuery",
-        "keyMaterial": "/mimi/v1/keyMaterial",
         "message": "/mimi/v1/message",
         "notify": "/mimi/v1/notify",
         "requestConsent": "/mimi/v1/requestConsent",

@@ -409,7 +409,6 @@ impl Provider {
             "mls_ciphersuites": self.policy.mls_ciphersuites,
             "protocol_drafts": { "protocol": "07", "content": "10", "room-policy": "04" },
             "endpoints": {
-                "keyMaterial": "/mimi/v1/keyMaterial",
                 "notify": "/mimi/v1/notify",
                 "welcome": "/mimi/v1/welcome",
                 "submitMessage": "/mimi/v1/submitMessage",
@@ -1023,8 +1022,8 @@ impl Provider {
 
     /// C3: consent-enforced KeyPackage serve. Returns `Ok(Some(kp))` only when `requester` is consented
     /// to reach `target`; otherwise `Ok(None)` carrying WHY via the [`KeyPackageAccess`] gate code (the
-    /// caller maps 5/6 to the wire). NOTE: this implementation's plain `serve_key_material` stays UNGATED by
-    /// design (the inviter-driven add flow has no consent handshake yet); this is the consent-aware path.
+    /// caller maps 5/6 to the wire). The plain `serve_key_material` has no consent gate and no listener serves it:
+    /// every KeyPackage a peer or a client takes goes through a consent-aware path.
     pub fn serve_key_material_gated(
         &self,
         requester_uri: &str,

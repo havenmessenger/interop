@@ -183,7 +183,6 @@ Output from the sequence above:
 {
     "endpoints": {
         "identifierQuery": "/mimi/v1/identifierQuery",
-        "keyMaterial": "/mimi/v1/keyMaterial",
         "message": "/mimi/v1/message",
         "notify": "/mimi/v1/notify",
         "requestConsent": "/mimi/v1/requestConsent",
@@ -428,7 +427,6 @@ requester it names is not counted) may make at most 5 `keyMaterial` requests an 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/.well-known/mimi-protocol-directory` | Advertises supported ciphersuite, draft revisions, and endpoint URLs. |
-| GET | `/mimi/v1/keyMaterial?user=` | Serve one local user's KeyPackage: a one-time one, or the last-resort one when none is left (handed out once unless `MIMI_LAST_RESORT_REUSE` is `true`). |
 | POST | `/mimi/v1/keyMaterial/ingest` | Gate + optionally publish a KeyPackage, for a user of the provider the peer's proof names (403 otherwise; never for a user of this provider, whose operator publishes on its own listener). |
 | POST | `/mimi/v1/notify?room=` | Idempotent fanout receipt; the peer must be the hub of `room` (403 otherwise). |
 | POST | `/mimi/v1/welcome/ingest` | Gate a Welcome; with `?recipient=`, relay it for a user of the peer's own provider (403 for a user of this provider). |

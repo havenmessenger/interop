@@ -4,7 +4,6 @@
 //!
 //! Endpoints (v1 scope). Every foreign-input path runs the mimi-core gate (K5) first.
 //!   GET  /.well-known/mimi-protocol-directory
-//!   GET  /mimi/v1/keyMaterial?user=<name>          (serve a local one-time KP; K1/K2)
 //!   POST /mimi/v1/keyMaterial/ingest               (gate a FOREIGN KP before Add; K5)
 //!   POST /mimi/v1/notify                           (fanout receipt; idempotent 201; M5)
 //!   POST /mimi/v1/welcome/ingest                   (gate a FOREIGN Welcome before openmls; K5)
@@ -63,7 +62,6 @@ pub type SharedProvider = Arc<Mutex<Provider>>;
 pub fn build_router(provider: SharedProvider) -> Router {
     Router::new()
         .route("/.well-known/mimi-protocol-directory", get(directory))
-        .route("/mimi/v1/keyMaterial", get(key_material))
         .route("/mimi/v1/keyMaterial/ingest", post(ingest_keypackage))
         .route("/mimi/v1/notify", post(notify))
         .route("/mimi/v1/welcome/ingest", post(ingest_welcome))
@@ -187,19 +185,8 @@ pub(crate) struct UserQuery {
     pub(crate) user: String,
 }
 
-/// Serve one one-time KeyPackage for a local user (K1/K2). 200 + bytes, 404 if none live, 500 on a
-/// store error.
-async fn key_material(State(p): State<SharedProvider>, Query(q): Query<UserQuery>) -> Response {
-    let now = now_unix();
-    match lock(&p).serve_key_material(&q.user, now) {
-        Ok(Some(bytes)) => (StatusCode::OK, bytes).into_response(),
-        Ok(None) => crate::problem::NOT_FOUND.response(),
-        Err(_) => crate::problem::INTERNAL_ERROR.response(),
-    }
-}
-
-/// §5.2 wire twin of [`key_material`]. The draft's `POST /keyMaterial/{targetUser}` path segment
-/// plays the routing-key role the JSON lane's `?user=` plays and is what actually routes the store
+/// §5.2 keyMaterial, the one route that serves a peer a KeyPackage. The draft's `POST /keyMaterial/{targetUser}` path
+/// segment is the routing key and is what actually routes the store
 /// lookup (matching the convention already used by [`submit_message_wire`] and the consent wire
 /// twins); the request body's own `targetUser` field is a DIFFERENT thing - a real target URI used
 /// as the consent-gate lookup key (see below), not a routing key. The KeyPackage served is the oldest whose
@@ -208,8 +195,7 @@ async fn key_material(State(p): State<SharedProvider>, Query(q): Query<UserQuery
 /// `noCompatibleMaterial` and none is taken. The request's signature is not verified (DIVERGENCES.md).
 ///
 /// Routes through `Provider::serve_key_material_gated` (the same consent gate `updateConsent`/
-/// `requestConsent` populate) instead of the ungated `serve_key_material` the JSON lane still uses
-/// for its own compat/admin purposes. A denial maps to `KeyMaterialResponse::Denied` carrying the
+/// `requestConsent` populate); no route on this listener serves a KeyPackage without it. A denial maps to `KeyMaterialResponse::Denied` carrying the
 /// draft's own NoConsent/NoConsentForThisRoom userStatus code (5/6), not a generic failure.
 /// The request's `requestingUser` is taken only from a peer that speaks for it: its proof authenticates the
 /// requester's provider, or the provider of the room the request names, the room's hub, which protocol-07 §5.2 has
@@ -1684,29 +1670,6 @@ mod tests {
                 .unwrap()
                 .status(),
             StatusCode::FORBIDDEN
-        );
-    }
-
-    #[tokio::test]
-    async fn key_material_served_once_then_404() {
-        let (router, p) = app();
-        p.lock()
-            .unwrap()
-            .add_key_package("alice", b"kp1", now_unix() + 100)
-            .unwrap();
-        let req = || {
-            Request::builder()
-                .uri("/mimi/v1/keyMaterial?user=alice")
-                .body(Body::empty())
-                .unwrap()
-        };
-        let first = router.clone().oneshot(req()).await.unwrap();
-        assert_eq!(first.status(), StatusCode::OK);
-        let second = router.clone().oneshot(req()).await.unwrap();
-        assert_eq!(
-            second.status(),
-            StatusCode::NOT_FOUND,
-            "KP is one-time (K1)"
         );
     }
 

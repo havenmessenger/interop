@@ -6,6 +6,12 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`: the peer listener no longer serves `GET /mimi/v1/keyMaterial?user=`. It handed any authenticated peer a
+  local user's KeyPackage with no consent on record, let it use up the one-time KeyPackages, and its 200 or 404 said
+  whether the user had any. A peer takes key material only by the draft's `POST /mimi/pl/keyMaterial/{targetUser}`,
+  which answers `noConsent` and takes nothing until the user has consented. The directory's `endpoints` map no longer
+  names `keyMaterial`; `wireEndpoints` and the flat `keyMaterial` URL are unchanged. A request for the old route gets
+  the answer any unknown route gets.
 - **Breaking for `mimihubd-api` (0.2.0):** `EventKind` gains `Unrecognised`, which an event of a kind this version does
   not know reads as (`#[serde(other)]`), so one event of a newer hub's kind no longer fails the whole batch. A client
   that matches `EventKind` exhaustively needs an arm for it, and should hand such an event on whole rather than drop it.
