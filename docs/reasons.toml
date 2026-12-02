@@ -128,6 +128,15 @@ divergence = ""
 reason = "A provider acting for a user it does not serve: publishing their KeyPackages, or reading or filling their queue; only a user's own provider may."
 
 [[reason]]
+id = "operator-consent-not-a-test-user"
+surfaces_as = "problem operator-consent-not-a-test-user, 403"
+spec = "local"
+section = ""
+quote = ""
+divergence = ""
+reason = "The operator's consent route acts only for the test users the hub's policy lists in operator_consent_test_users, empty by default: a user's consent is its own decision, made through its client, and a hub's operator decides it for no one."
+
+[[reason]]
 id = "upstream-failed"
 surfaces_as = "problem upstream-failed, 502"
 spec = "local"
