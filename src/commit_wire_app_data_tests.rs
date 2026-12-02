@@ -78,6 +78,13 @@ fn an_update_to_the_participant_list_component_is_the_participant_list_proposal(
     .unwrap();
     assert_eq!(decoded.proposal_type, MIMI_PARTICIPANT_LIST_PROPOSAL_TYPE);
     assert_eq!(decoded.payload, update);
+    assert_eq!(
+        decoded.carrier,
+        crate::commit_wire::ProposalCarrier::AppDataUpdate {
+            component_id: PARTICIPANT_LIST
+        },
+        "the change says it came as an AppDataUpdate to the participant list"
+    );
 }
 
 /// room-policy-04 §10.1: an update to `roles_list` (0x0025), `base_room_policy` (0x0027) or `mls_operational_policy`
@@ -351,6 +358,13 @@ fn removes_beside_the_participant_list_change_are_read_as_leaf_indices() {
         };
         assert_eq!(change.proposal_type, MIMI_PARTICIPANT_LIST_PROPOSAL_TYPE);
         assert_eq!(change.payload, update_of(8));
+        assert_eq!(
+            change.carrier,
+            crate::commit_wire::ProposalCarrier::AppDataUpdate {
+                component_id: PARTICIPANT_LIST
+            },
+            "wherever it stands in the Commit, the change says it came as an AppDataUpdate"
+        );
     }
 }
 
@@ -393,6 +407,7 @@ fn which_changes_one_commit_may_carry_together() {
     let of = |proposal_type| DecodedCustomProposal {
         proposal_type,
         payload: Vec::new(),
+        carrier: crate::commit_wire::ProposalCarrier::Custom,
     };
     let list = MIMI_PARTICIPANT_LIST_PROPOSAL_TYPE;
     let roles = MIMI_ROLES_LIST_PROPOSAL_TYPE;

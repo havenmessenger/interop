@@ -89,6 +89,7 @@ fn a_proposal_is_named_as_openmls_names_it_and_a_commit_includes_it_by_that_name
         ReadProposal::Change(DecodedCustomProposal {
             proposal_type: MIMI_PARTICIPANT_LIST_PROPOSAL_TYPE,
             payload,
+            carrier: ProposalCarrier::Custom,
         })
     );
     let committed = decode_commit_proposals(&commit).unwrap();
@@ -156,6 +157,9 @@ fn a_remove_and_a_participant_list_update_are_read_with_their_epoch_sender_and_n
         ReadProposal::Change(DecodedCustomProposal {
             proposal_type: MIMI_PARTICIPANT_LIST_PROPOSAL_TYPE,
             payload: b"u".to_vec(),
+            carrier: ProposalCarrier::AppDataUpdate {
+                component_id: PARTICIPANT_LIST_COMPONENT_ID,
+            },
         })
     );
     assert_ne!(remove.reference, change.reference);

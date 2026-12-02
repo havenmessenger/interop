@@ -69,6 +69,30 @@ const MLS_PROPOSAL_OR_REF_REFERENCE: u8 = 2;
 pub struct DecodedCustomProposal {
     pub proposal_type: u16,
     pub payload: Vec<u8>,
+    /// The proposal the change was sent as. A change reads the same whichever carrier brought it, so a reader that holds
+    /// a room to one carrier (an app data dictionary room changes its list only by AppDataUpdate) tells them apart by
+    /// this.
+    pub carrier: ProposalCarrier,
+}
+
+/// The proposal a participant-list or room-policy change was sent as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposalCarrier {
+    /// A custom proposal of the change's own `proposal_type`, as sent.
+    Custom,
+    /// An AppDataUpdate (an update, draft-ietf-mls-extensions §4.7) to the app data component `component_id`, read as
+    /// that component's change.
+    AppDataUpdate { component_id: u16 },
+}
+
+impl ProposalCarrier {
+    /// The carrier of an entry whose AppDataUpdate component, when it was rewritten from one, is `component`.
+    const fn of(component: Option<u16>) -> Self {
+        match component {
+            Some(component_id) => Self::AppDataUpdate { component_id },
+            None => Self::Custom,
+        }
+    }
 }
 
 fn read_u16<'a>(bytes: &'a [u8], what: &'static str) -> Result<(u16, &'a [u8]), WireError> {
@@ -178,6 +202,9 @@ fn require_complete_public_message_commit(bytes: &[u8]) -> Result<(), WireError>
 pub(crate) struct Normalized {
     pub bytes: Vec<u8>,
     pub delta: isize,
+    /// For each entry of the rewritten proposal list (one, for a standalone proposal), the app data component of the
+    /// AppDataUpdate it was rewritten from as that component's change, if it was.
+    pub app_data: Vec<Option<u16>>,
 }
 
 /// Rewrite the AppDataUpdate proposals of a member-sent `PublicMessage` Commit, or the AppDataUpdate a member-sent
@@ -226,6 +253,7 @@ pub(crate) fn normalize_app_data_updates(bytes: &[u8]) -> Result<Option<Normaliz
     let window_total = window_at.len() - after_window.len();
 
     let mut rewritten = Vec::with_capacity(window.len());
+    let mut app_data = Vec::new();
     let mut found = false;
     let mut offset = 0usize;
     let budget = crate::protocol_wire::MAX_RUN_ELEMENTS;
@@ -248,11 +276,13 @@ pub(crate) fn normalize_app_data_updates(bytes: &[u8]) -> Result<Option<Normaliz
                 let (proposal_type, after_type) = read_u16(body, "Proposal.proposal_type")?;
                 if proposal_type == APP_DATA_UPDATE_PROPOSAL_TYPE {
                     found = true;
-                    let (custom, body_used) = app_data_update_as_custom(after_type)?;
+                    let (custom, body_used, component) = app_data_update_as_custom(after_type)?;
                     rewritten.push(MLS_PROPOSAL_OR_REF_INLINE);
                     rewritten.extend_from_slice(&custom);
+                    app_data.push(component);
                     1 + 2 + body_used
                 } else {
+                    app_data.push(None);
                     // Not an AppDataUpdate: openmls reads it, and says where it ends.
                     let (_proposal, tail) =
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -275,6 +305,7 @@ pub(crate) fn normalize_app_data_updates(bytes: &[u8]) -> Result<Option<Normaliz
                 let (_reference, tail) = read_opaque_vec(body, "ProposalOrRef.proposal_ref")?;
                 let used = 1 + (body.len() - tail.len());
                 rewritten.extend_from_slice(&entry[..used]);
+                app_data.push(None);
                 used
             }
             other => {
@@ -300,14 +331,18 @@ pub(crate) fn normalize_app_data_updates(bytes: &[u8]) -> Result<Option<Normaliz
     out.extend_from_slice(&new_window);
     out.extend_from_slice(after_window);
     let delta = new_window.len() as isize - window_total as isize;
-    Ok(Some(Normalized { bytes: out, delta }))
+    Ok(Some(Normalized {
+        bytes: out,
+        delta,
+        app_data,
+    }))
 }
 
 /// An AppDataUpdate's body (what follows its proposal type) as the custom proposal it is read as, type and `payload<V>`,
-/// and how many bytes of `body` it took. An update to the participant list, `roles_list` or `base_room_policy` becomes
+/// how many bytes of `body` it took, and the component when it is read as that component's change. An update to the participant list, `roles_list` or `base_room_policy` becomes
 /// that change's type carrying the same update bytes; any other AppDataUpdate becomes a private type no caller
 /// recognizes, carrying the component, the operation and the update as sent.
-fn app_data_update_as_custom(body: &[u8]) -> Result<(Vec<u8>, usize), WireError> {
+fn app_data_update_as_custom(body: &[u8]) -> Result<(Vec<u8>, usize, Option<u16>), WireError> {
     let (component, after_component) = read_u16(body, "AppDataUpdate.component_id")?;
     let (op, after_op) = read_u8(after_component, "AppDataUpdate.op")?;
     let (update, tail) = match op {
@@ -324,9 +359,9 @@ fn app_data_update_as_custom(body: &[u8]) -> Result<(Vec<u8>, usize), WireError>
         }
     };
     let used = body.len() - tail.len();
-    let (new_type, new_payload) = match (update, change_type_of(component)) {
-        (Some(update), Some(change_type)) => (change_type, update),
-        _ => (APP_DATA_UPDATE_UNREAD_TYPE, body[..used].to_vec()),
+    let (new_type, new_payload, read_as) = match (update, change_type_of(component)) {
+        (Some(update), Some(change_type)) => (change_type, update, Some(component)),
+        _ => (APP_DATA_UPDATE_UNREAD_TYPE, body[..used].to_vec(), None),
     };
     let payload = VLBytes::new(new_payload)
         .tls_serialize_detached()
@@ -334,7 +369,11 @@ fn app_data_update_as_custom(body: &[u8]) -> Result<(Vec<u8>, usize), WireError>
             what: "Proposal.custom_payload",
             detail: e.to_string(),
         })?;
-    Ok(([new_type.to_be_bytes().to_vec(), payload].concat(), used))
+    Ok((
+        [new_type.to_be_bytes().to_vec(), payload].concat(),
+        used,
+        read_as,
+    ))
 }
 
 /// [`normalize_app_data_updates`] for a standalone proposal: `proposal_at` is where its `Proposal` starts in `bytes`.
@@ -346,11 +385,15 @@ fn normalize_proposal_message(
     if proposal_type != APP_DATA_UPDATE_PROPOSAL_TYPE {
         return Ok(None);
     }
-    let (custom, body_used) = app_data_update_as_custom(body)?;
+    let (custom, body_used, component) = app_data_update_as_custom(body)?;
     let start = bytes.len() - proposal_at.len();
     let out = [&bytes[..start], &custom, &body[body_used..]].concat();
     let delta = custom.len() as isize - (2 + body_used) as isize;
-    Ok(Some(Normalized { bytes: out, delta }))
+    Ok(Some(Normalized {
+        bytes: out,
+        delta,
+        app_data: vec![component],
+    }))
 }
 
 /// The change type an AppDataUpdate to `component` is read as: the participant list, `roles_list`,
@@ -467,6 +510,11 @@ pub fn decode_single_custom_proposal_commit(
     Ok(DecodedCustomProposal {
         proposal_type,
         payload,
+        carrier: ProposalCarrier::of(
+            normalized
+                .as_ref()
+                .and_then(|normalized| normalized.app_data.first().copied().flatten()),
+        ),
     })
 }
 
@@ -517,10 +565,23 @@ pub struct DecodedCommit {
     pub unread_app_data: Vec<UnreadAppData>,
 }
 
+/// A Commit's proposal list as [`proposals_window`] reads it.
+struct ProposalsWindow {
+    epoch: u64,
+    window: Vec<u8>,
+    external: bool,
+    /// [`Normalized::app_data`] for the list, empty when it carries no AppDataUpdate.
+    app_data: Vec<Option<u16>>,
+}
+
 /// The epoch and the `Commit.proposals` window of a member-sent `PublicMessage` Commit, read through the rewrite of its
 /// AppDataUpdates and checked whole by openmls's own decoder.
-fn proposals_window(bytes: &[u8]) -> Result<(u64, Vec<u8>, bool), WireError> {
+fn proposals_window(bytes: &[u8]) -> Result<ProposalsWindow, WireError> {
     let normalized = normalize_app_data_updates(bytes)?;
+    let app_data = normalized
+        .as_ref()
+        .map(|normalized| normalized.app_data.clone())
+        .unwrap_or_default();
     let bytes = normalized.as_ref().map_or(bytes, |n| n.bytes.as_slice());
     require_complete_public_message_commit(bytes)?;
     let (version, rest) = read_u16(bytes, "MLSMessage.version")?;
@@ -561,7 +622,12 @@ fn proposals_window(bytes: &[u8]) -> Result<(u64, Vec<u8>, bool), WireError> {
         });
     }
     let (window, _rest) = read_opaque_vec(rest, "Commit.proposals")?;
-    Ok((epoch, window, external))
+    Ok(ProposalsWindow {
+        epoch,
+        window,
+        external,
+        app_data,
+    })
 }
 
 /// Read a Commit that proposes participant-list and room-policy changes by value, in a combination [`check_changes`]
@@ -575,7 +641,12 @@ fn proposals_window(bytes: &[u8]) -> Result<(u64, Vec<u8>, bool), WireError> {
 /// the Commit carries a change at all is the caller's to decide once its references are resolved. No signature or
 /// membership is verified here, and no group state is held.
 pub fn decode_commit_proposals(bytes: &[u8]) -> Result<DecodedCommit, WireError> {
-    let (epoch, window, external) = proposals_window(bytes)?;
+    let ProposalsWindow {
+        epoch,
+        window,
+        external,
+        app_data,
+    } = proposals_window(bytes)?;
     let mut external_inits = 0usize;
     let budget = crate::protocol_wire::MAX_RUN_ELEMENTS;
     let mut updates: Vec<DecodedCustomProposal> = Vec::new();
@@ -679,6 +750,7 @@ pub fn decode_commit_proposals(bytes: &[u8]) -> Result<DecodedCommit, WireError>
                 updates.push(DecodedCustomProposal {
                     proposal_type,
                     payload,
+                    carrier: ProposalCarrier::of(app_data.get(entries - 1).copied().flatten()),
                 });
                 at = tail;
             }
@@ -836,6 +908,9 @@ pub fn decode_proposal_message(bytes: &[u8]) -> Result<DecodedProposal, WireErro
                 ReadProposal::Change(DecodedCustomProposal {
                     proposal_type: change_type,
                     payload,
+                    carrier: ProposalCarrier::AppDataUpdate {
+                        component_id: component,
+                    },
                 }),
                 rest,
             )
@@ -846,6 +921,7 @@ pub fn decode_proposal_message(bytes: &[u8]) -> Result<DecodedProposal, WireErro
                 ReadProposal::Change(DecodedCustomProposal {
                     proposal_type: custom,
                     payload,
+                    carrier: ProposalCarrier::Custom,
                 }),
                 rest,
             )
