@@ -102,20 +102,7 @@ fn a_members_update_is_held_and_its_commit_taken() {
     let epoch = room.group.epoch().as_u64();
     assert_eq!(p.store.held_proposals(ROOM, epoch, NOW).unwrap().len(), 1);
 
-    let message = MlsMessageIn::tls_deserialize_exact(&update).unwrap();
-    let processed = room
-        .group
-        .process_message(
-            &room.alice.provider,
-            message.try_into_protocol_message().unwrap(),
-        )
-        .unwrap();
-    let ProcessedMessageContent::ProposalMessage(proposal) = processed.into_content() else {
-        panic!("Bob's Update is a proposal");
-    };
-    room.group
-        .store_pending_proposal(room.alice.provider.storage(), *proposal)
-        .unwrap();
+    alice_keeps(&mut room, &update);
     let (commit, _, _) = room
         .group
         .commit_to_pending_proposals(&room.alice.provider, &room.alice.signer)
@@ -178,4 +165,80 @@ fn an_update_is_held_only_for_the_senders_provider_in_a_tracked_room() {
         untracked.hold_update_proposal(ROOM, Some(&peer()), &update, NOW),
         Err(UpdateRefusal::Invalid(_))
     ));
+}
+
+/// Alice takes in Bob's Update, as her client stores it: ready for her next Commit.
+fn alice_keeps(room: &mut Room, update: &[u8]) {
+    let message = MlsMessageIn::tls_deserialize_exact(update).unwrap();
+    let processed = room
+        .group
+        .process_message(
+            &room.alice.provider,
+            message.try_into_protocol_message().unwrap(),
+        )
+        .unwrap();
+    let ProcessedMessageContent::ProposalMessage(proposal) = processed.into_content() else {
+        panic!("Bob's Update is a proposal");
+    };
+    room.group
+        .store_pending_proposal(room.alice.provider.storage(), *proposal)
+        .unwrap();
+}
+
+/// A Commit that takes in a held Update and also adds a client by value, with no participant-list change, is refused:
+/// only a Commit whose every proposal is a held Update changes no list.
+#[test]
+fn a_commit_adding_a_client_beside_a_held_update_is_refused() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = made_room(&p, true);
+    let update = bobs_update(&mut room, LeafNodeParameters::default());
+    p.hold_update_proposal(ROOM, Some(&peer()), &update, NOW)
+        .unwrap();
+    alice_keeps(&mut room, &update);
+    let carol = Member::new("mimi://example.com/u/carol");
+    let (commit, _, _) = room
+        .group
+        .add_members(
+            &room.alice.provider,
+            &room.alice.signer,
+            &[carol.key_package()],
+        )
+        .unwrap();
+    assert!(
+        p.apply_commit_bundle(
+            ROOM,
+            &commit.tls_serialize_detached().unwrap(),
+            None,
+            Some(&peer()),
+            NOW,
+        )
+        .is_err(),
+        "PLANT-HELD-UPDATE-ONLY: a Commit adding a client beside a held Update, with no list change, was taken"
+    );
+}
+
+/// A Commit naming an Update the hub never held is refused. In a room whose tree the hub keeps, the only room an Update
+/// is held in, the room's group cannot stage a Commit naming a proposal it never queued, so it is refused there
+/// (`notAllowed`) before the held proposals are read.
+#[test]
+fn a_commit_naming_an_update_the_hub_never_held_is_refused() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = made_room(&p, true);
+    let update = bobs_update(&mut room, LeafNodeParameters::default());
+    alice_keeps(&mut room, &update);
+    let (commit, _, _) = room
+        .group
+        .commit_to_pending_proposals(&room.alice.provider, &room.alice.signer)
+        .unwrap();
+    let result = p.apply_commit_bundle(
+        ROOM,
+        &commit.tls_serialize_detached().unwrap(),
+        None,
+        Some(&peer()),
+        NOW,
+    );
+    assert!(
+        matches!(result, Err(UpdateRefusal::NotAllowed)),
+        "PLANT-UPDATE-UNHELD: a Commit naming an Update the hub never held was answered {result:?}"
+    );
 }

@@ -1628,12 +1628,17 @@ impl Provider {
         carries_held_update: bool,
         now_unix: u64,
     ) -> Result<(), UpdateRefusal> {
-        // An external Commit by a listed user's new client changes nothing here, nor does one that takes in a member's held
-        // Update; any other Commit carries a change.
+        // An external Commit by a listed user's new client changes nothing here, nor does one whose every proposal is a
+        // member's Update this hub held, taken in by reference: it adds and removes no client by value and carries no
+        // other change. Any other Commit carries a change.
         if commit.updates.is_empty() {
+            let only_held_updates = carries_held_update
+                && commit.adds.is_empty()
+                && commit.removes.is_empty()
+                && commit.unread_app_data.is_empty();
             return match joiner {
                 Some(_) => Ok(()),
-                None if carries_held_update => Ok(()),
+                None if only_held_updates => Ok(()),
                 None => Err(UpdateRefusal::Invalid(
                     "the Commit carries no participant-list, room-policy or room-metadata change",
                 )),
