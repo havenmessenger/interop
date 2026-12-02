@@ -123,12 +123,14 @@ publish_key_packages() {
     done
 }
 
+# A user of this provider grants $PEER_USER consent, recorded by the operator as that user's own decision. The peer
+# listener's updateConsent is the target's provider telling the requester's of a decision, and records nothing here.
 grant_consent() {
     local target_uri=$1 status
-    status=$(hub -X POST -H 'Content-Type: application/json' \
+    status=$(admin -X POST -H 'Content-Type: application/json' \
         --data "{\"operation\":2,\"requester_uri\":\"$PEER_USER\",\"target_uri\":\"$target_uri\"}" \
-        "$HUB/mimi/v1/updateConsent")
-    expect 201 "$status" "consent from $target_uri to $PEER_USER"
+        "$ADMIN/mimi/v1/operator/consent")
+    expect 204 "$status" "consent from $target_uri to $PEER_USER"
 }
 
 seed() {

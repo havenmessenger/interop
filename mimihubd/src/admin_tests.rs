@@ -250,3 +250,82 @@ async fn the_operator_sees_and_drops_an_outbox_queue_and_a_peer_cannot() {
     );
     assert!(p.lock().unwrap().store.outbox_queues().unwrap().is_empty());
 }
+
+const PEER_USER: &str = "mimi://mimid.example/u/carol";
+
+fn grant(target: &str) -> String {
+    format!(r#"{{"operation":2,"requester_uri":"{PEER_USER}","target_uri":"{target}"}}"#)
+}
+
+/// A grant the operator records for a user of this provider is that user's decision: a peer's request for its key
+/// material is then allowed, not refused for want of consent.
+#[tokio::test]
+async fn the_operator_records_a_local_users_consent_decision() {
+    let shared = provider();
+    assert_eq!(
+        shared
+            .lock()
+            .unwrap()
+            .keypackage_access(PEER_USER, ALICE, None)
+            .unwrap(),
+        crate::KeyPackageAccess::NoConsent,
+        "no consent before the decision"
+    );
+    assert_eq!(
+        send(
+            build_admin_router(shared.clone()),
+            Method::POST,
+            "/mimi/v1/operator/consent",
+            Some(&grant(ALICE)),
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        shared
+            .lock()
+            .unwrap()
+            .keypackage_access(PEER_USER, ALICE, None)
+            .unwrap(),
+        crate::KeyPackageAccess::Allowed,
+        "PLANT-OPERATOR-CONSENT: the operator's grant is recorded as the user's decision"
+    );
+}
+
+/// Another provider's user's decision is that provider's to record: the operator route refuses it and records nothing,
+/// and the peer listener does not mount the route at all.
+#[tokio::test]
+async fn the_operator_records_no_decision_for_another_providers_user() {
+    let shared = provider();
+    let remote_target = "mimi://elsewhere.example/u/dave";
+    assert_eq!(
+        send(
+            build_admin_router(shared.clone()),
+            Method::POST,
+            "/mimi/v1/operator/consent",
+            Some(&grant(remote_target)),
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "PLANT-OPERATOR-CONSENT-LOCAL: a decision for another provider's user is refused"
+    );
+    assert_eq!(
+        shared
+            .lock()
+            .unwrap()
+            .keypackage_access(PEER_USER, remote_target, None)
+            .unwrap(),
+        crate::KeyPackageAccess::NoConsent
+    );
+    assert_eq!(
+        send(
+            build_router(shared),
+            Method::POST,
+            "/mimi/v1/operator/consent",
+            Some(&grant(ALICE)),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "the peer listener has no operator route"
+    );
+}

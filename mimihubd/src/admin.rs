@@ -14,9 +14,10 @@
 //!   POST /mimi/v1/operator/keyMaterial?user=        (publish a KeyPackage for a user of this provider)
 //!   GET  /mimi/v1/operator/welcome?user=            (take one Welcome queued for a user of this provider)
 //!   GET  /mimi/v1/operator/message?user=            (take one message queued for a user of this provider)
+//!   POST /mimi/v1/operator/consent                  (record a user of this provider's grant or revoke)
 //!
-//! The last three are the operator's way to stand in for a local user, for demos and tests: on the provider path a peer
-//! does them only for its own users.
+//! The last four are the operator's way to stand in for a local user, for demos and tests: on the provider path a peer
+//! does them only for its own users, and a local user records its own consent decisions through its client lane.
 //!
 //! The listener is safe without credentials only while nothing a peer sends can make the hub connect to it. The hub's
 //! one outbound client (`outbound.rs`) refuses loopback unless the operator allowlists it, and speaks only TLS, which
@@ -51,6 +52,7 @@ pub fn build_admin_router(provider: SharedProvider) -> Router {
         )
         .route("/mimi/v1/operator/welcome", get(take_welcome))
         .route("/mimi/v1/operator/message", get(take_message))
+        .route("/mimi/v1/operator/consent", post(decide_for_local_user))
         .with_state(provider)
         .layer(axum::middleware::map_response(crate::problem::fallback))
         .layer(axum::middleware::map_response(server_header))
@@ -156,6 +158,33 @@ async fn take_message(
         return crate::problem::NOT_PERMITTED.response();
     }
     taken(g.fetch_message(&q.user))
+}
+
+/// Record a grant or a revoke made by a user of this provider (the entry's target), as that user's own decision: what gates
+/// the KeyPackages a peer may claim for it. 204 when recorded; 403 for another provider's user, whose decisions only that
+/// provider records; 400 for a request, a cancel, or an entry that does not validate.
+///
+/// `updateConsent` on the peer listener is not this: it carries a decision from the target's provider to the
+/// requester's, and records only for a requester of this provider.
+async fn decide_for_local_user(
+    State(p): State<SharedProvider>,
+    Json(entry): Json<mimi_core::consent::ConsentEntry>,
+) -> Response {
+    use mimi_core::consent::ConsentOperation;
+    let g = crate::http::lock(&p);
+    if !g.is_local_user(&entry.target_uri) {
+        return crate::problem::NOT_PERMITTED.response();
+    }
+    if !matches!(
+        entry.operation,
+        ConsentOperation::Grant | ConsentOperation::Revoke
+    ) {
+        return axum::http::StatusCode::BAD_REQUEST.into_response();
+    }
+    match g.record_consent_decision(&entry, crate::http::now_unix()) {
+        Ok(()) => axum::http::StatusCode::NO_CONTENT.into_response(),
+        Err(_) => axum::http::StatusCode::BAD_REQUEST.into_response(),
+    }
 }
 
 fn taken(item: anyhow::Result<Option<Vec<u8>>>) -> Response {
