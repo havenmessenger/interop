@@ -310,9 +310,16 @@ on the wire.
   with no user removed from the list is read as one device leaving, and an `Add` for a listed user as a second device), and
   the credential-to-user binding is open, so for a `BasicCredential` the identity bytes are read as the user URI, and a
   credential of another type names no user (DIV-24). A Commit with the change alone is read as it always was, so a participant can be listed
-  before any client is added. A Commit that carries a `GroupContextExtensions`, `Update`, `PreSharedKey`, `ReInit`,
-  `ExternalInit`, `SelfRemove`, changes it may not carry together, or no change is still refused, whichever order it is
-  in.
+  before any client is added. A Commit that carries a `GroupContextExtensions`, `Update` (by value; one held by
+  reference is below), `PreSharedKey`, `ReInit`, `ExternalInit`, `SelfRemove`, changes it may not carry together, or no
+  change is still refused, whichever order it is in.
+- **A member renewing its own leaf.** An `update` whose bundle is one `Update` proposal, alone, is held the way a leave
+  is, for the next Commit at its epoch to include by reference, and only in a room whose tree the hub keeps: the hub
+  must tell whose leaf it replaces. It verifies against the sender's leaf in that tree, the requester must speak for the
+  sender's user, and the new leaf must be a valid successor of the old one: the same user, and for a `did_webvh`
+  credential the same member log carried forward under the same `mimi:` URI (`credential::is_successor`). A room
+  without a tree, a renamed user, or a requester for another provider is refused. The Commit that takes it in changes no
+  list and is accepted for it.
 - **A member leaving (-07 §3.5).** A leaving client cannot remove its own devices, so it sends its proposals to the hub:
   an `update` whose bundle is proposals (`proposalOrCommit` and `moreProposals`) is a leave. The hub takes one
   participant-list change that only removes participants, with `Remove`s, all member-sent `PublicMessage`s, and holds

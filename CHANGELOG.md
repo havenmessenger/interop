@@ -6,6 +6,12 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimi-core`: `commit_wire::decode_proposal_message` reads an `Update` proposal, as `ReadProposal::Update` with the
+  LeafNode as encoded. **Breaking for a caller matching `ReadProposal` exhaustively.**
+- `mimihubd`: a lone `Update` proposal in an `update` is held for the room's next Commit, as a leave is, in a room whose
+  tree the hub keeps, when the new leaf is a valid successor of the sender's (same user; `did_webvh`: same log carried
+  forward under the same `mimi:` URI) and the requester speaks for the sender's user. The Commit that takes it in is
+  accepted though it changes no list.
 - `mimihubd`: a room's seed no longer needs a client in the tree for every participant listed, by the hub or by the
   GroupContext: protocol-07 §7.5 lets a room list a participant none of whose clients is a member. Every client in the
   tree is still a listed user's, and a listed entry still names a provider.
