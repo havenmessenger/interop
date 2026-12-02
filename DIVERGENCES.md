@@ -319,7 +319,8 @@ on the wire.
   sender's user, and the new leaf must be a valid successor of the old one: the same user, and for a `did_webvh`
   credential the same member log carried forward under the same `mimi:` URI (`credential::is_successor`). A room
   without a tree, a renamed user, or a requester for another provider is refused. The Commit that takes it in changes no
-  list and is accepted for it.
+  list, and is accepted for it only when every proposal it carries is an Update the hub held, by reference: one that also
+  adds or removes a client by value, or carries any other change, goes through the rules for a change.
 - **A member leaving (-07 §3.5).** A leaving client cannot remove its own devices, so it sends its proposals to the hub:
   an `update` whose bundle is proposals (`proposalOrCommit` and `moreProposals`) is a leave. The hub takes one
   participant-list change that only removes participants, with `Remove`s, all member-sent `PublicMessage`s, and holds
