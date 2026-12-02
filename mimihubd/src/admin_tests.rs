@@ -257,10 +257,11 @@ fn grant(target: &str) -> String {
     format!(r#"{{"operation":2,"requester_uri":"{PEER_USER}","target_uri":"{target}"}}"#)
 }
 
-/// A hub whose policy lists Alice (by bare name) as a test user the operator may record consent for.
+/// A hub whose policy lists Alice (by bare name) as a test user the operator may record consent for, and, by mistake, a
+/// user of another provider.
 fn hub_with_test_user() -> SharedProvider {
     let policy = crate::policy::HubPolicy {
-        operator_consent_test_users: vec!["alice".into()],
+        operator_consent_test_users: vec!["alice".into(), "mimi://elsewhere.example/u/dave".into()],
         ..crate::policy::HubPolicy::default()
     };
     Arc::new(Mutex::new(
@@ -303,7 +304,7 @@ async fn the_operator_records_a_listed_test_users_consent_decision() {
 }
 
 /// The operator decides no consent for a user the policy does not list, a default hub lists no one, another provider's
-/// user is refused outright, and the peer listener has no such route.
+/// user is refused even when the policy lists it, and the peer listener has no such route.
 #[tokio::test]
 async fn the_operator_records_no_decision_for_a_user_the_policy_does_not_list() {
     let shared = hub_with_test_user();

@@ -548,9 +548,10 @@ impl Provider {
             .is_ok_and(|uri| uri.kind == Some(MimiKind::User) && uri.is_local_to(&self.domain))
     }
 
-    /// Whether `user`, a user of this provider, is one of the test users the policy lets the operator record consent for
-    /// (`operator_consent_test_users`). Each side is named as a user of this domain in canonical form, so a bare name and
-    /// its URI are the same user.
+    /// Whether `user` is one of the test users the policy lets the operator record consent for
+    /// (`operator_consent_test_users`). A bare name is a user of this domain, and both sides are compared in canonical
+    /// form, so a bare name and its URI are the same user. Whether the user is this provider's is asked separately
+    /// ([`Self::is_local_user`]).
     pub fn is_operator_consent_test_user(&self, user: &str) -> bool {
         let named = |user: &str| {
             let uri = if user.contains("://") {
@@ -564,7 +565,7 @@ impl Provider {
         self.policy
             .operator_consent_test_users
             .iter()
-            .any(|listed| self.is_local_user(listed) && named(listed) == user)
+            .any(|listed| named(listed) == user)
     }
 
     /// Publish a local user's KeyPackage so cross-provider peers can claim it. Suite-gated, THEN stored with a TTL,
