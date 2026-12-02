@@ -43,6 +43,7 @@ pub mod fanout;
 pub mod follower;
 pub mod group_info_endpoint;
 pub mod group_store;
+mod held_update;
 mod hosted_untracked;
 pub mod http;
 pub mod identifier_search;
@@ -1359,7 +1360,7 @@ impl Provider {
         if let Some(staged) = &tracked {
             self.authorize_tracked_commit(room_uri, staged, &commit, now_unix)?;
         }
-        self.include_held_proposals(room_uri, &mut commit, now_unix)?;
+        let held_updates = self.include_held_proposals(room_uri, &mut commit, now_unix)?;
         // A tracked room's clients and its list stay paired (`list_leaves.rs`), held proposals counted.
         if let Some(staged) = &tracked {
             self.require_list_leaves_paired(room_uri, staged, &commit)?;
@@ -1398,7 +1399,13 @@ impl Provider {
         }
         let epoch = commit.epoch;
         let joiner = tracked.as_ref().and_then(|staged| staged.joiner.clone());
-        self.apply_decoded_commit(room_uri, &commit, joiner.as_deref(), now_unix)?;
+        self.apply_decoded_commit(
+            room_uri,
+            &commit,
+            joiner.as_deref(),
+            held_updates > 0,
+            now_unix,
+        )?;
         self.store
             .commit_accepted_at(room_uri, epoch)
             .map_err(|_| UpdateRefusal::Store)?;
@@ -1551,12 +1558,13 @@ impl Provider {
     /// epoch (protocol-07 §3.5, RFC 9420 §12.4). Every reference must name a proposal held for that epoch, and every
     /// proposal held for it must be named: the hub requires the next Commit to include them. A held Remove joins the
     /// Commit's Removes and a held change becomes its change; a held change beside one sent by value is a second change.
+    /// Answers how many held Updates it includes.
     fn include_held_proposals(
         &self,
         room_uri: &str,
         commit: &mut DecodedCommit,
         now_unix: u64,
-    ) -> Result<(), UpdateRefusal> {
+    ) -> Result<usize, UpdateRefusal> {
         let held = self
             .store
             .held_proposals(room_uri, commit.epoch, now_unix)
@@ -1588,6 +1596,7 @@ impl Provider {
                 left_out,
             ));
         }
+        let mut updates = 0;
         for reference in &commit.references {
             let (_, message) = held
                 .iter()
@@ -1599,9 +1608,11 @@ impl Provider {
             {
                 ReadProposal::Remove(leaf) => commit.removes.push(leaf),
                 ReadProposal::Change(change) => commit.updates.push(change),
+                ReadProposal::Update(_) => updates += 1,
             }
         }
-        check_changes(&commit.updates).map_err(change_refusal)
+        check_changes(&commit.updates).map_err(change_refusal)?;
+        Ok(updates)
     }
 
     /// Apply a Commit whose references are already read in: its participant-list updates, merged into one against the
@@ -1614,12 +1625,15 @@ impl Provider {
         room_uri: &str,
         commit: &DecodedCommit,
         joiner: Option<&str>,
+        carries_held_update: bool,
         now_unix: u64,
     ) -> Result<(), UpdateRefusal> {
-        // An external Commit by a listed user's new client changes nothing here; any other Commit carries a change.
+        // An external Commit by a listed user's new client changes nothing here, nor does one that takes in a member's held
+        // Update; any other Commit carries a change.
         if commit.updates.is_empty() {
             return match joiner {
                 Some(_) => Ok(()),
+                None if carries_held_update => Ok(()),
                 None => Err(UpdateRefusal::Invalid(
                     "the Commit carries no participant-list, room-policy or room-metadata change",
                 )),
@@ -1919,12 +1933,20 @@ impl Provider {
                 proposal_or_commit,
                 more_proposals,
             } => {
-                self.hold_leave_proposals(
-                    room_uri,
-                    requester,
-                    std::iter::once(&proposal_or_commit).chain(&more_proposals),
-                    now_unix,
-                )?;
+                // One proposal alone that is an Update is a member renewing its own leaf; anything else is a leave.
+                let lone_update = more_proposals.is_empty()
+                    && decode_proposal_message(&proposal_or_commit)
+                        .is_ok_and(|proposal| matches!(proposal.proposal, ReadProposal::Update(_)));
+                if lone_update {
+                    self.hold_update_proposal(room_uri, requester, &proposal_or_commit, now_unix)?;
+                } else {
+                    self.hold_leave_proposals(
+                        room_uri,
+                        requester,
+                        std::iter::once(&proposal_or_commit).chain(&more_proposals),
+                        now_unix,
+                    )?;
+                }
                 log_fanout(
                     "held proposals",
                     room_uri,
@@ -1995,6 +2017,8 @@ impl Provider {
             match &proposal.proposal {
                 // -07 §3.5: the leaving client proposes the removal of every device of its user, itself included.
                 ReadProposal::Remove(_) => {}
+                // An Update is held alone (`held_update.rs`), never as part of a leave.
+                ReadProposal::Update(_) => return Err(NOT_A_LEAVE),
                 ReadProposal::Change(decoded) => {
                     if change.is_some()
                         || decoded.proposal_type != MIMI_PARTICIPANT_LIST_PROPOSAL_TYPE

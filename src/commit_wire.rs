@@ -520,6 +520,7 @@ pub fn decode_single_custom_proposal_commit(
 
 /// The proposal type of an `Add` and of a `Remove` (RFC 9420 §12.1.1 and §12.1.3).
 const MLS_PROPOSAL_TYPE_ADD: u16 = 0x0001;
+const MLS_PROPOSAL_TYPE_UPDATE: u16 = 0x0002;
 const MLS_PROPOSAL_TYPE_REMOVE: u16 = 0x0003;
 const MLS_PROPOSAL_TYPE_EXTERNAL_INIT: u16 = 0x0006;
 
@@ -833,6 +834,9 @@ pub fn check_changes(changes: &[DecodedCustomProposal]) -> Result<(), &'static s
 pub enum ReadProposal {
     Remove(u32),
     Change(DecodedCustomProposal),
+    /// An Update: the sender's new LeafNode, as encoded. Its signature and its fit to the sender's leaf are the reader's
+    /// to check, against the group.
+    Update(Vec<u8>),
 }
 
 /// A member-sent `PublicMessage` proposal: the epoch it was sent in, the sender's leaf, its `ProposalRef`, and what it
@@ -846,8 +850,8 @@ pub struct DecodedProposal {
     pub proposal: ReadProposal,
 }
 
-/// Read a member-sent `PublicMessage` proposal (RFC 9420 §6.2, content type proposal) that removes a leaf or makes one
-/// participant-list or room-policy change (an AppDataUpdate for that component, or the same change as a custom proposal),
+/// Read a member-sent `PublicMessage` proposal (RFC 9420 §6.2, content type proposal) that removes a leaf, updates the
+/// sender's own leaf, or makes one participant-list or room-policy change (an AppDataUpdate for that component, or the same change as a custom proposal),
 /// and name it by its `ProposalRef`: the hash, under the label "MLS 1.0 Proposal Reference", of its `AuthenticatedContent`,
 /// which is the message's wire format, framed content and signature as sent, without the version before them or the
 /// membership tag after them. Any other proposal, sender or framing is refused. The whole message is read: nothing may
@@ -893,6 +897,25 @@ pub fn decode_proposal_message(bytes: &[u8]) -> Result<DecodedProposal, WireErro
             let (leaf, rest) = read_u32(rest, "Remove.removed")?;
             (ReadProposal::Remove(leaf), rest)
         }
+        MLS_PROPOSAL_TYPE_UPDATE => {
+            // The LeafNode is read to its end by the MLS library's own decoder, as an Add's KeyPackage is: a panic on a
+            // malformed one is refused as malformed.
+            let (_, tail) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                openmls::messages::proposals_in::UpdateProposalIn::tls_deserialize_bytes(rest)
+            }))
+            .map_err(|_| WireError::Codec {
+                what: "Update.leaf_node",
+                detail: "malformed LeafNode (decoder panicked)".into(),
+            })?
+            .map_err(|e| WireError::Codec {
+                what: "Update.leaf_node",
+                detail: e.to_string(),
+            })?;
+            (
+                ReadProposal::Update(rest[..rest.len() - tail.len()].to_vec()),
+                tail,
+            )
+        }
         APP_DATA_UPDATE_PROPOSAL_TYPE => {
             let (component, rest) = read_u16(rest, "AppDataUpdate.component_id")?;
             let (op, rest) = read_u8(rest, "AppDataUpdate.op")?;
@@ -930,7 +953,7 @@ pub fn decode_proposal_message(bytes: &[u8]) -> Result<DecodedProposal, WireErro
             return Err(WireError::Codec {
                 what: "Proposal.proposal_type",
                 detail: format!(
-                    "proposal type {other:#06x} is not read here (only Remove and one participant-list or room-policy change)"
+                    "proposal type {other:#06x} is not read here (only Remove, Update and one participant-list or room-policy change)"
                 ),
             })
         }

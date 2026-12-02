@@ -496,7 +496,7 @@ pub(crate) fn app_data(context: &openmls::group::GroupContext, component: u16) -
 }
 
 /// The provider a user URI belongs to: its authority.
-fn provider_of(uri: &str) -> Option<String> {
+pub(crate) fn provider_of(uri: &str) -> Option<String> {
     mimi_core::uri::MimiUri::parse(uri)
         .ok()
         .map(|parsed| parsed.authority.to_ascii_lowercase())
@@ -517,6 +517,27 @@ pub struct VerifiedProposals {
 }
 
 impl VerifiedProposals {
+    /// Whether the one verified proposal is an Update whose new leaf is a valid successor of its sender's leaf in the room's
+    /// tree ([`crate::credential::is_successor`]: the same user, and for a `did_webvh` credential the same member log
+    /// carried forward). `None` when it is not one Update by a member.
+    pub(crate) fn update_keeps_its_leafs_user(&self) -> Option<bool> {
+        let [queued] = self.queued.as_slice() else {
+            return None;
+        };
+        let openmls::prelude::Proposal::Update(update) = queued.proposal() else {
+            return None;
+        };
+        let Sender::Member(index) = queued.sender() else {
+            return None;
+        };
+        let old = self.group.leaf(*index)?;
+        let new = update.leaf_node();
+        Some(crate::credential::is_successor(
+            (old.credential(), old.signature_key().as_slice()),
+            (new.credential(), new.signature_key().as_slice()),
+        ))
+    }
+
     /// Queue every proposal in the room's group.
     pub(crate) fn queue(
         self,

@@ -1,0 +1,181 @@
+//! A member's Update is held for the room's next Commit when the hub can check it against the room's tree: the new leaf
+//! keeps its user, and the request comes from a party that speaks for that user. A held Update must be in the next Commit,
+//! which is then taken though it changes no list.
+
+use mimi_core::participant_list::{
+    encode_participant_list_data, ParticipantListData, UserRolePair,
+};
+use mimi_core::protocol_wire::{GroupInfoOption, GroupInfoRepresentation};
+use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
+use openmls::prelude::*;
+
+use crate::mls_fixtures::{add_and_join, group_info_after, Member};
+use crate::peer::PeerIdentity;
+use crate::room_tree::PARTICIPANT_LIST_COMPONENT;
+use crate::{Provider, UpdateRefusal};
+
+const ROOM: &str = "mimi://hub.example/r/room";
+const GROUP: &[u8] = b"mimi://example.com/g/room";
+const ALICE: &str = "mimi://example.com/u/alice";
+const BOB: &str = "mimi://example.com/u/bob";
+const NOW: u64 = 1_700_000_000;
+
+fn peer() -> PeerIdentity {
+    PeerIdentity::signed("example.com")
+}
+
+struct Room {
+    alice: Member,
+    bob: Member,
+    group: MlsGroup,
+    bob_group: MlsGroup,
+}
+
+/// Alice's group with Bob added and joined, both listed in its GroupContext; the hub seeded from the bundle after that
+/// Commit when `seed`.
+fn made_room(p: &Provider, seed: bool) -> Room {
+    let alice = Member::new(ALICE);
+    let bob = Member::new(BOB);
+    let list = ParticipantListData {
+        participants: [ALICE, BOB]
+            .into_iter()
+            .map(|user_uri| UserRolePair {
+                user_uri: user_uri.into(),
+                role_index: 1,
+            })
+            .collect(),
+    };
+    let mut group = alice.create_group_with(
+        GROUP,
+        &[(
+            PARTICIPANT_LIST_COMPONENT,
+            encode_participant_list_data(&list).unwrap(),
+        )],
+    );
+    let bob_group = add_and_join(&mut group, &alice, &bob);
+    if seed {
+        let tree = group
+            .export_ratchet_tree()
+            .tls_serialize_detached()
+            .unwrap();
+        p.seed_room_tree(
+            ROOM,
+            0,
+            Some(&peer()),
+            &GroupInfoOption {
+                representation: GroupInfoRepresentation::Full,
+                payload: group_info_after(&group, &alice),
+            },
+            &[&[1u8][..], &tree].concat(),
+        );
+        assert!(
+            p.room_tracking(ROOM).unwrap().is_some(),
+            "the room is tracked"
+        );
+    }
+    Room {
+        alice,
+        bob,
+        group,
+        bob_group,
+    }
+}
+
+/// Bob's Update of his own leaf, with `parameters` (a new key, or a new credential), as his client sends it.
+fn bobs_update(room: &mut Room, parameters: LeafNodeParameters) -> Vec<u8> {
+    let (message, _) = room
+        .bob_group
+        .propose_self_update(&room.bob.provider, &room.bob.signer, parameters)
+        .unwrap();
+    message.tls_serialize_detached().unwrap()
+}
+
+/// Bob's Update keeping his user is held, and Alice's next Commit, which takes it in by reference, is accepted though it
+/// changes no list; a Commit that leaves it out is refused.
+#[test]
+fn a_members_update_is_held_and_its_commit_taken() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = made_room(&p, true);
+    let update = bobs_update(&mut room, LeafNodeParameters::default());
+    p.hold_update_proposal(ROOM, Some(&peer()), &update, NOW)
+        .expect("PLANT-HELD-UPDATE: a member's Update of its own leaf is held");
+    let epoch = room.group.epoch().as_u64();
+    assert_eq!(p.store.held_proposals(ROOM, epoch, NOW).unwrap().len(), 1);
+
+    let message = MlsMessageIn::tls_deserialize_exact(&update).unwrap();
+    let processed = room
+        .group
+        .process_message(
+            &room.alice.provider,
+            message.try_into_protocol_message().unwrap(),
+        )
+        .unwrap();
+    let ProcessedMessageContent::ProposalMessage(proposal) = processed.into_content() else {
+        panic!("Bob's Update is a proposal");
+    };
+    room.group
+        .store_pending_proposal(room.alice.provider.storage(), *proposal)
+        .unwrap();
+    let (commit, _, _) = room
+        .group
+        .commit_to_pending_proposals(&room.alice.provider, &room.alice.signer)
+        .unwrap();
+    p.apply_commit_bundle(
+        ROOM,
+        &commit.tls_serialize_detached().unwrap(),
+        None,
+        Some(&peer()),
+        NOW,
+    )
+    .expect("PLANT-HELD-UPDATE-COMMIT: the Commit taking in the held Update is accepted");
+}
+
+/// An Update whose new leaf names another user is not a successor of the sender's leaf, and is not held.
+#[test]
+fn an_update_that_renames_its_user_is_refused() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = made_room(&p, true);
+    let renamed = LeafNodeParameters::builder()
+        .with_credential_with_key(CredentialWithKey {
+            credential: BasicCredential::new(b"mimi://example.com/u/mallory".to_vec()).into(),
+            signature_key: room.bob.credential.signature_key.clone(),
+        })
+        .build();
+    let update = bobs_update(&mut room, renamed);
+    assert!(
+        matches!(
+            p.hold_update_proposal(ROOM, Some(&peer()), &update, NOW),
+            Err(UpdateRefusal::Invalid(_))
+        ),
+        "PLANT-UPDATE-SUCCESSOR: an Update naming another user was held"
+    );
+}
+
+/// A party that does not speak for the sender's user holds no Update for it, and a room whose tree the hub does not keep
+/// holds none at all.
+#[test]
+fn an_update_is_held_only_for_the_senders_provider_in_a_tracked_room() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = made_room(&p, true);
+    let update = bobs_update(&mut room, LeafNodeParameters::default());
+    assert!(
+        matches!(
+            p.hold_update_proposal(
+                ROOM,
+                Some(&PeerIdentity::signed("other.example")),
+                &update,
+                NOW
+            ),
+            Err(UpdateRefusal::NotAllowed)
+        ),
+        "PLANT-UPDATE-SPEAKER: another provider held an Update for this provider's user"
+    );
+
+    let untracked = Provider::in_memory("hub.example").unwrap();
+    let mut room = made_room(&untracked, false);
+    let update = bobs_update(&mut room, LeafNodeParameters::default());
+    assert!(matches!(
+        untracked.hold_update_proposal(ROOM, Some(&peer()), &update, NOW),
+        Err(UpdateRefusal::Invalid(_))
+    ));
+}
