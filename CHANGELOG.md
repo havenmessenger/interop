@@ -9,6 +9,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 - `mimihubd`: a room's seed no longer needs a client in the tree for every participant listed, by the hub or by the
   GroupContext: protocol-07 §7.5 lets a room list a participant none of whose clients is a member. Every client in the
   tree is still a listed user's, and a listed entry still names a provider.
+- `mimihubd`: the operator's loopback listener gains `POST /mimi/v1/operator/consent`, recording a grant or revoke made
+  by a user of this provider, the decision that gates a peer's claim on its KeyPackages. `examples/seed_table.sh` grants
+  there: it sent the grant as a peer's `updateConsent`, which carries a decision from the target's provider to the
+  requester's and records nothing for a local target, so a peer's key material request was still answered `noConsent`.
 - `mimi-core`: `KeyMaterialRequest::for_requester` builds a request from its requester's signature key and a
   TLS-encoded `Credential`, for a client whose MLS key and credential live in another library. The credential is
   bounded and must decode whole; the room must be named. The caller signs `to_be_signed()` and checks
