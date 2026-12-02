@@ -257,66 +257,82 @@ fn grant(target: &str) -> String {
     format!(r#"{{"operation":2,"requester_uri":"{PEER_USER}","target_uri":"{target}"}}"#)
 }
 
-/// A grant the operator records for a user of this provider is that user's decision: a peer's request for its key
+/// A hub whose policy lists Alice (by bare name) as a test user the operator may record consent for.
+fn hub_with_test_user() -> SharedProvider {
+    let policy = crate::policy::HubPolicy {
+        operator_consent_test_users: vec!["alice".into()],
+        ..crate::policy::HubPolicy::default()
+    };
+    Arc::new(Mutex::new(
+        Provider::in_memory("mimi.havenmessenger.com")
+            .unwrap()
+            .with_policy(policy),
+    ))
+}
+
+async fn operator_grant(shared: &SharedProvider, target: &str) -> StatusCode {
+    send(
+        build_admin_router(shared.clone()),
+        Method::POST,
+        "/mimi/v1/operator/consent",
+        Some(&grant(target)),
+    )
+    .await
+}
+
+fn access(shared: &SharedProvider, target: &str) -> crate::KeyPackageAccess {
+    shared
+        .lock()
+        .unwrap()
+        .keypackage_access(PEER_USER, target, None)
+        .unwrap()
+}
+
+/// A grant the operator records for a test user the policy lists is that user's decision: a peer's request for its key
 /// material is then allowed, not refused for want of consent.
 #[tokio::test]
-async fn the_operator_records_a_local_users_consent_decision() {
-    let shared = provider();
+async fn the_operator_records_a_listed_test_users_consent_decision() {
+    let shared = hub_with_test_user();
+    assert_eq!(access(&shared, ALICE), crate::KeyPackageAccess::NoConsent);
+    assert_eq!(operator_grant(&shared, ALICE).await, StatusCode::NO_CONTENT);
     assert_eq!(
-        shared
-            .lock()
-            .unwrap()
-            .keypackage_access(PEER_USER, ALICE, None)
-            .unwrap(),
-        crate::KeyPackageAccess::NoConsent,
-        "no consent before the decision"
-    );
-    assert_eq!(
-        send(
-            build_admin_router(shared.clone()),
-            Method::POST,
-            "/mimi/v1/operator/consent",
-            Some(&grant(ALICE)),
-        )
-        .await,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        shared
-            .lock()
-            .unwrap()
-            .keypackage_access(PEER_USER, ALICE, None)
-            .unwrap(),
+        access(&shared, ALICE),
         crate::KeyPackageAccess::Allowed,
-        "PLANT-OPERATOR-CONSENT: the operator's grant is recorded as the user's decision"
+        "PLANT-OPERATOR-CONSENT: the operator's grant for a test user is recorded as the user's decision"
     );
 }
 
-/// Another provider's user's decision is that provider's to record: the operator route refuses it and records nothing,
-/// and the peer listener does not mount the route at all.
+/// The operator decides no consent for a user the policy does not list, a default hub lists no one, another provider's
+/// user is refused outright, and the peer listener has no such route.
 #[tokio::test]
-async fn the_operator_records_no_decision_for_another_providers_user() {
-    let shared = provider();
-    let remote_target = "mimi://elsewhere.example/u/dave";
+async fn the_operator_records_no_decision_for_a_user_the_policy_does_not_list() {
+    let shared = hub_with_test_user();
+    let bob = "mimi://mimi.havenmessenger.com/u/bob";
     assert_eq!(
-        send(
-            build_admin_router(shared.clone()),
-            Method::POST,
-            "/mimi/v1/operator/consent",
-            Some(&grant(remote_target)),
-        )
-        .await,
+        operator_grant(&shared, bob).await,
+        StatusCode::FORBIDDEN,
+        "PLANT-OPERATOR-CONSENT-LISTED: a local user the policy does not list is refused"
+    );
+    assert_eq!(access(&shared, bob), crate::KeyPackageAccess::NoConsent);
+
+    let default_hub = provider();
+    assert_eq!(
+        operator_grant(&default_hub, ALICE).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        access(&default_hub, ALICE),
+        crate::KeyPackageAccess::NoConsent
+    );
+
+    let remote = "mimi://elsewhere.example/u/dave";
+    assert_eq!(
+        operator_grant(&shared, remote).await,
         StatusCode::FORBIDDEN,
         "PLANT-OPERATOR-CONSENT-LOCAL: a decision for another provider's user is refused"
     );
-    assert_eq!(
-        shared
-            .lock()
-            .unwrap()
-            .keypackage_access(PEER_USER, remote_target, None)
-            .unwrap(),
-        crate::KeyPackageAccess::NoConsent
-    );
+    assert_eq!(access(&shared, remote), crate::KeyPackageAccess::NoConsent);
+
     assert_eq!(
         send(
             build_router(shared),

@@ -178,6 +178,18 @@ The provider-auth gate (no certificate and no valid signature, a signature that 
 
 `keyMaterial/ingest` publishing KeyPackages for a user of another provider: only that provider may. Do not retry.
 
+## operator-consent-not-a-test-user
+
+| field | value |
+|---|---|
+| `type` | `https://github.com/havenmessenger/interop/blob/main/docs/problems.md#operator-consent-not-a-test-user` |
+| `title` | The operator records no consent for this user |
+| `status` | 403 |
+
+`operator/consent` on the loopback operator listener for a user the hub's policy does not list in
+`operator_consent_test_users` (empty by default). A user decides its own consent through its client; the operator records
+it only for the test users a deployment names, to seed a test table. Do not retry.
+
 ## not-the-rooms-hub
 
 | field | value |

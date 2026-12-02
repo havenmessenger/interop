@@ -29,6 +29,9 @@
 //! consent_kept_at_opt_out = false
 //! # Days a consent request made of a user stays pending (default 30).
 //! consent_request_days = 30
+//! # Test users of this provider whose consent the operator may record on the loopback listener, for seeding a test
+//! # table (default none: a user decides its own consent through its client, and an operator decides it for no one).
+//! operator_consent_test_users = []
 //!
 //! # The did_webvh credential (draft-atwood-mls-didwebvh-credential, DIVERGENCES DIV-24): whether this hub reads it, and
 //! # the code points it reads it under until IANA assigns them. Defaults: on, credential type 0x0008, record component
@@ -136,6 +139,9 @@ pub struct HubPolicy {
     pub consent_kept_at_opt_out: bool,
     /// Days a consent request made of a user stays pending before it is dropped.
     pub consent_request_days: u32,
+    /// Test users of this provider (bare names or URIs on its domain) whose consent the operator may record on the
+    /// loopback listener. Empty by default, so a hub's operator decides consent for no one.
+    pub operator_consent_test_users: Vec<String>,
     /// The did_webvh credential (DIV-24).
     pub did_webvh: DidWebvhPolicy,
 }
@@ -152,6 +158,7 @@ impl Default for HubPolicy {
             consent_revoke_notifies: false,
             consent_kept_at_opt_out: false,
             consent_request_days: 30,
+            operator_consent_test_users: Vec::new(),
             did_webvh: DidWebvhPolicy::default(),
         }
     }
@@ -205,7 +212,7 @@ impl HubPolicy {
             Discovery::Enrolled => "enrolled",
         };
         format!(
-            "mls_ciphersuites={} identifier_discovery={discovery} require_nonce_on_key_material={} external_commit_when_unset={} untracked_rooms={} consent_provider_grants={} consent_revoke_notifies={} consent_kept_at_opt_out={} consent_request_days={} did_webvh={}",
+            "mls_ciphersuites={} identifier_discovery={discovery} require_nonce_on_key_material={} external_commit_when_unset={} untracked_rooms={} consent_provider_grants={} consent_revoke_notifies={} consent_kept_at_opt_out={} consent_request_days={} operator_consent_test_users={} did_webvh={}",
             hex_list(&self.mls_ciphersuites),
             self.require_nonce_on_key_material,
             match self.external_commit_when_unset {
@@ -220,6 +227,7 @@ impl HubPolicy {
             self.consent_revoke_notifies,
             self.consent_kept_at_opt_out,
             self.consent_request_days,
+            self.operator_consent_test_users.len(),
             if self.did_webvh.enabled {
                 format!(
                     "0x{:04x}/0x{:04x}",

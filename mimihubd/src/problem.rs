@@ -68,6 +68,13 @@ pub const NOT_AUTHENTICATED: ProblemType = ProblemType {
 };
 
 /// An authenticated provider asking for something only another provider may do.
+pub const OPERATOR_CONSENT_NOT_A_TEST_USER: ProblemType = ProblemType {
+    anchor: "operator-consent-not-a-test-user",
+    title: "The operator records no consent for this user",
+    status: StatusCode::FORBIDDEN,
+    detail: "The operator records consent only for the test users this hub's policy lists; a user decides its own consent through its client.",
+};
+
 pub const NOT_PERMITTED: ProblemType = ProblemType {
     anchor: "not-permitted",
     title: "The requesting provider may not do this",
@@ -223,7 +230,7 @@ pub const CREDENTIAL_NOT_SUPPORTED: ProblemType = ProblemType {
 };
 
 /// Every problem type, for the page check and the fallback.
-pub const ALL: [&ProblemType; 24] = [
+pub const ALL: [&ProblemType; 25] = [
     &CLIENT_NOT_AUTHENTICATED,
     &CLIENT_RATE_LIMITED,
     &DELIVERY_MODE,
@@ -238,6 +245,7 @@ pub const ALL: [&ProblemType; 24] = [
     &MESSAGE_NOT_QUEUED,
     &NOT_AUTHENTICATED,
     &NOT_PERMITTED,
+    &OPERATOR_CONSENT_NOT_A_TEST_USER,
     &NOT_THE_ROOMS_HUB,
     &SENDER_NOT_ALLOWED,
     &NOT_FOUND,

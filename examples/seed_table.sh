@@ -123,8 +123,10 @@ publish_key_packages() {
     done
 }
 
-# A user of this provider grants $PEER_USER consent, recorded by the operator as that user's own decision. The peer
-# listener's updateConsent is the target's provider telling the requester's of a decision, and records nothing here.
+# A test user of this provider grants $PEER_USER consent, recorded by the operator as that user's own decision. The hub
+# records it only for users its policy lists in operator_consent_test_users (none by default), so both seeded users must
+# be listed there; a real user decides its own consent through its client. The peer listener's updateConsent is the
+# target's provider telling the requester's of a decision, and records nothing here.
 grant_consent() {
     local target_uri=$1 status
     status=$(admin -X POST -H 'Content-Type: application/json' \

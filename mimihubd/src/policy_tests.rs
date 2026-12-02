@@ -29,6 +29,7 @@ fn each_field_is_read() {
         consent_revoke_notifies = true
         consent_kept_at_opt_out = true
         consent_request_days = 7
+        operator_consent_test_users = ["alice", "mimi://hub.example/u/bob"]
         "#,
     )
     .unwrap();
@@ -39,7 +40,15 @@ fn each_field_is_read() {
     assert!(policy.consent_provider_grants && policy.consent_revoke_notifies);
     assert!(policy.consent_kept_at_opt_out);
     assert_eq!(policy.consent_request_days, 7);
+    assert_eq!(
+        policy.operator_consent_test_users,
+        ["alice", "mimi://hub.example/u/bob"]
+    );
     let drafts = HubPolicy::default();
+    assert!(
+        drafts.operator_consent_test_users.is_empty(),
+        "a default hub lets the operator record no one's consent"
+    );
     assert!(!drafts.consent_provider_grants && !drafts.consent_revoke_notifies);
     assert!(!drafts.consent_kept_at_opt_out);
     assert_eq!(drafts.consent_request_days, 30);
@@ -53,7 +62,7 @@ fn each_field_is_read() {
     );
     assert_eq!(
         policy.describe(),
-        "mls_ciphersuites=0x0001 identifier_discovery=enrolled require_nonce_on_key_material=true external_commit_when_unset=deny untracked_rooms=accept consent_provider_grants=true consent_revoke_notifies=true consent_kept_at_opt_out=true consent_request_days=7 did_webvh=0x0008/0xf013"
+        "mls_ciphersuites=0x0001 identifier_discovery=enrolled require_nonce_on_key_material=true external_commit_when_unset=deny untracked_rooms=accept consent_provider_grants=true consent_revoke_notifies=true consent_kept_at_opt_out=true consent_request_days=7 operator_consent_test_users=2 did_webvh=0x0008/0xf013"
     );
 }
 

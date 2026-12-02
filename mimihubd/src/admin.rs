@@ -160,9 +160,12 @@ async fn take_message(
     taken(g.fetch_message(&q.user))
 }
 
-/// Record a grant or a revoke made by a user of this provider (the entry's target), as that user's own decision: what gates
-/// the KeyPackages a peer may claim for it. 204 when recorded; 403 for another provider's user, whose decisions only that
-/// provider records; 400 for a request, a cancel, or an entry that does not validate.
+/// Record a grant or a revoke made by a test user of this provider (the entry's target), as that user's own decision: what
+/// gates the KeyPackages a peer may claim for it, for seeding a test table. Only users the hub's policy lists in
+/// `operator_consent_test_users` (none by default): an operator decides no real user's consent, which each user makes
+/// through its client. 204 when recorded, logged with its target; 403 for another provider's user, or a user the policy
+/// does not list (`operator-consent-not-a-test-user`, logged); 400 for a request, a cancel, or an entry that does not
+/// validate.
 ///
 /// `updateConsent` on the peer listener is not this: it carries a decision from the target's provider to the
 /// requester's, and records only for a requester of this provider.
@@ -175,6 +178,13 @@ async fn decide_for_local_user(
     if !g.is_local_user(&entry.target_uri) {
         return crate::problem::NOT_PERMITTED.response();
     }
+    if !g.is_operator_consent_test_user(&entry.target_uri) {
+        eprintln!(
+            "[mimihubd] operator consent: refused for {}, who is not a test user this hub's policy lists",
+            entry.target_uri
+        );
+        return crate::problem::OPERATOR_CONSENT_NOT_A_TEST_USER.response();
+    }
     if !matches!(
         entry.operation,
         ConsentOperation::Grant | ConsentOperation::Revoke
@@ -182,7 +192,13 @@ async fn decide_for_local_user(
         return axum::http::StatusCode::BAD_REQUEST.into_response();
     }
     match g.record_consent_decision(&entry, crate::http::now_unix()) {
-        Ok(()) => axum::http::StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            eprintln!(
+                "[mimihubd] operator consent: recorded {:?} by test user {} for {}",
+                entry.operation, entry.target_uri, entry.requester_uri
+            );
+            axum::http::StatusCode::NO_CONTENT.into_response()
+        }
         Err(_) => axum::http::StatusCode::BAD_REQUEST.into_response(),
     }
 }

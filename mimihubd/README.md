@@ -588,7 +588,7 @@ not MIMI routes; a peer changes a room's roster or policy through `update`.
 | POST | `/mimi/v1/operator/keyMaterial?user=` | Publish a KeyPackage for a user of this provider (a bare name or a URI on its domain), through the suite gate. |
 | GET | `/mimi/v1/operator/welcome?user=` | Take one Welcome queued for a user of this provider (deliver-once). |
 | GET | `/mimi/v1/operator/message?user=` | Take one message queued for a user of this provider (deliver-once). |
-| POST | `/mimi/v1/operator/consent` | Record a grant or revoke made by a user of this provider (the JSON `ConsentEntry`'s target): the decision that gates the KeyPackages a peer may claim for it. Another provider's user is refused. The peer listener's `updateConsent` carries a decision from the target's provider to the requester's, and records nothing for a local target. |
+| POST | `/mimi/v1/operator/consent` | Record a grant or revoke for a **test user** of this provider (the JSON `ConsentEntry`'s target) whom the policy lists in `operator_consent_test_users` (none by default), for seeding a test table; every use is logged. Anyone else is refused (`operator-consent-not-a-test-user`, or `not-permitted` for another provider's user): a real user decides its own consent through its client. The peer listener's `updateConsent` carries a decision from the target's provider to the requester's, and records nothing for a local target. |
 
 ### How user and room URIs compare
 
