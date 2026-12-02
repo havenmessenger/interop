@@ -6,6 +6,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimi-core`: `KeyMaterialRequest::for_requester` builds a request from its requester's signature key and a
+  TLS-encoded `Credential`, for a client whose MLS key and credential live in another library. The credential is
+  bounded and must decode whole; the room must be named. The caller signs `to_be_signed()` and checks
+  `signature_verifies()`. Additive: no existing function changes.
 - `mimihubd`: the peer listener no longer serves `GET /mimi/v1/keyMaterial?user=`. It handed any authenticated peer a
   local user's KeyPackage with no consent on record, let it use up the one-time KeyPackages, and its 200 or 404 said
   whether the user had any. A peer takes key material only by the draft's `POST /mimi/pl/keyMaterial/{targetUser}`,
