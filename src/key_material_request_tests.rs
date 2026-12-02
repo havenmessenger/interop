@@ -177,3 +177,98 @@ fn what_the_request_cannot_carry_is_refused_by_name() {
         WireError::Codec { what: "roomId", .. }
     ));
 }
+
+/// The capabilities a target's KeyPackage must support: the app data dictionary extension (0x0006), the AppDataUpdate
+/// proposal (0x0008), and the Basic credential type (0x0001), TLS-encoded.
+const REQUIRED: [u8; 9] = [0x02, 0x00, 0x06, 0x02, 0x00, 0x08, 0x02, 0x00, 0x01];
+
+#[test]
+fn required_capabilities_are_set_before_signing_and_are_signed_with_the_request() {
+    let key = Key::new();
+    let mut request = KeyMaterialRequest::for_requester(
+        ALICE,
+        BOB,
+        ROOM,
+        key.public.clone(),
+        &credential_bytes(ALICE),
+    )
+    .unwrap();
+    request
+        .require_capabilities(&REQUIRED)
+        .expect("PLANT-REQUIRE-CAPS-SET: one encoded extension is taken");
+    request.sign(&key).unwrap();
+    assert!(request.signature_verifies());
+    let decoded = KeyMaterialRequest::decode(&request.encode().unwrap()).unwrap();
+    assert_eq!(
+        decoded
+            .required_capabilities
+            .tls_serialize_detached()
+            .unwrap(),
+        REQUIRED,
+        "the request carries the capabilities given"
+    );
+    assert!(decoded.signature_verifies());
+
+    assert!(
+        matches!(
+            request.require_capabilities(&REQUIRED),
+            Err(WireError::AlreadySigned {
+                what: "requiredCapabilities"
+            })
+        ),
+        "PLANT-REQUIRE-CAPS-SIGNED: a signed request's capabilities are not set"
+    );
+    let mut changed = decoded;
+    changed.required_capabilities = KeyMaterialRequest::decode(
+        &KeyMaterialRequest::for_requester(
+            ALICE,
+            BOB,
+            ROOM,
+            key.public.clone(),
+            &credential_bytes(ALICE),
+        )
+        .unwrap()
+        .encode()
+        .unwrap(),
+    )
+    .unwrap()
+    .required_capabilities;
+    assert!(
+        !changed.signature_verifies(),
+        "capabilities changed after signing no longer verify"
+    );
+}
+
+#[test]
+fn required_capabilities_that_are_not_one_extension_are_refused_by_name() {
+    let key = Key::new();
+    let mut request = KeyMaterialRequest::for_requester(
+        ALICE,
+        BOB,
+        ROOM,
+        key.public.clone(),
+        &credential_bytes(ALICE),
+    )
+    .unwrap();
+    let mut trailing = REQUIRED.to_vec();
+    trailing.push(0);
+    assert!(matches!(
+        request.require_capabilities(&trailing),
+        Err(WireError::Trailing {
+            what: "requiredCapabilities",
+            n: 1
+        })
+    ));
+    assert!(matches!(
+        request.require_capabilities(&[0x40]),
+        Err(WireError::Codec {
+            what: "requiredCapabilities",
+            ..
+        })
+    ));
+    assert!(
+        request.key_material_request_signature.is_empty()
+            && request.required_capabilities.extension_types().is_empty(),
+        "a refused value leaves the request as it was"
+    );
+}

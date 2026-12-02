@@ -94,6 +94,8 @@ pub enum WireError {
     /// (`RunBudget`) before this decoder finished parsing it.
     #[error("{what}: {detail}")]
     RunBudgetExceeded { what: &'static str, detail: String },
+    #[error("{what} is part of what a request signs, and the request is already signed")]
+    AlreadySigned { what: &'static str },
 }
 
 /// Read an MLS protocol envelope's outer routing header without a decryption key.

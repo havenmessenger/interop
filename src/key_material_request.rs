@@ -10,7 +10,7 @@
 //! refuses one that does not name the requesting user.
 
 use openmls::ciphersuite::signature::SignaturePublicKey;
-use openmls::prelude::Credential;
+use openmls::prelude::{Credential, RequiredCapabilitiesExtension};
 use tls_codec::DeserializeBytes as _;
 
 use crate::protocol_wire::{IdentifierUri, KeyMaterialRequest, WireError, MAX_RUN_AGGREGATE_BYTES};
@@ -77,6 +77,38 @@ impl KeyMaterialRequest {
         request.requester_signature_key = SignaturePublicKey::from(signature_key);
         request.requester_credential = requester_credential;
         Ok(request)
+    }
+
+    /// Sets the capabilities the requester asks the target's KeyPackage to support, from `encoded` (one TLS-encoded
+    /// `RequiredCapabilities` extension), as a requester whose MLS library holds them encoded gives them. The field is
+    /// part of what the request signs, so it is set before signing: refused with [`WireError::AlreadySigned`] once
+    /// `key_material_request_signature` is set, and when `encoded` is not exactly one extension.
+    pub fn require_capabilities(&mut self, encoded: &[u8]) -> Result<(), WireError> {
+        if !self.key_material_request_signature.is_empty() {
+            return Err(WireError::AlreadySigned {
+                what: "requiredCapabilities",
+            });
+        }
+        // As `KeyMaterialRequest::decode` reads this field: a panic in openmls's decoder is refused as malformed.
+        let (required, rest) = std::panic::catch_unwind(|| {
+            RequiredCapabilitiesExtension::tls_deserialize_bytes(encoded)
+        })
+        .map_err(|_| WireError::Codec {
+            what: "requiredCapabilities",
+            detail: "malformed RequiredCapabilitiesExtension (decoder panicked)".into(),
+        })?
+        .map_err(|error| WireError::Codec {
+            what: "requiredCapabilities",
+            detail: error.to_string(),
+        })?;
+        if !rest.is_empty() {
+            return Err(WireError::Trailing {
+                what: "requiredCapabilities",
+                n: rest.len(),
+            });
+        }
+        self.required_capabilities = required;
+        Ok(())
     }
 }
 
