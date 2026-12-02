@@ -242,3 +242,64 @@ fn a_commit_naming_an_update_the_hub_never_held_is_refused() {
         "PLANT-UPDATE-UNHELD: a Commit naming an Update the hub never held was answered {result:?}"
     );
 }
+
+/// `commit`, a member's PublicMessage Commit, with an inline `Update` proposal of `leaf_node` appended to its proposals
+/// vector, its length prefix rewritten. The signature no longer covers the result, as a hostile sender's would not.
+fn with_inline_update(commit: &[u8], leaf_node: &[u8]) -> Vec<u8> {
+    use openmls::prelude::tls_codec::{DeserializeBytes as _, VLBytes};
+    let vl_end = |at: &[u8]| at.len() - VLBytes::tls_deserialize_bytes(at).unwrap().1.len();
+    let mut at = 2 + 2; // version, wire format
+    at += vl_end(&commit[at..]); // group id
+    at += 8; // epoch
+    assert_eq!(commit[at], 1, "a member's Commit");
+    at += 1 + 4; // sender type, leaf index
+    at += vl_end(&commit[at..]); // authenticated data
+    assert_eq!(commit[at], 3, "a Commit");
+    at += 1; // content type
+    let (window, _) = VLBytes::tls_deserialize_bytes(&commit[at..]).unwrap();
+    let old_len = vl_end(&commit[at..]);
+    // ProposalOrRef: inline (1), proposal type Update (0x0002), the LeafNode.
+    let mut proposals = window.as_slice().to_vec();
+    proposals.extend_from_slice(&[0x01, 0x00, 0x02]);
+    proposals.extend_from_slice(leaf_node);
+    let new_window = VLBytes::new(proposals).tls_serialize_detached().unwrap();
+    [&commit[..at], &new_window[..], &commit[at + old_len..]].concat()
+}
+
+/// A Commit carrying an Update of another member's leaf by value, with no participant-list change, is refused when it is
+/// read, by name, and changes nothing: a member's Update reaches a Commit only by reference to one the hub held. No MLS
+/// library builds such a Commit, so the bytes are made by hand, as a hostile sender's client would make them.
+#[test]
+fn a_commit_carrying_another_members_update_by_value_is_refused() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = made_room(&p, true);
+    let update = bobs_update(&mut room, LeafNodeParameters::default());
+    let mimi_core::commit_wire::ReadProposal::Update(bobs_leaf) =
+        mimi_core::commit_wire::decode_proposal_message(&update)
+            .unwrap()
+            .proposal
+    else {
+        panic!("Bob's Update reads as one");
+    };
+    let (commit, _, _) = room
+        .group
+        .commit_to_pending_proposals(&room.alice.provider, &room.alice.signer)
+        .unwrap();
+    let forged = with_inline_update(&commit.tls_serialize_detached().unwrap(), &bobs_leaf);
+    let epoch = p.store.room_epoch(ROOM).unwrap();
+    let rows = p.store.list_participant_rows(ROOM).unwrap().len();
+    let result = p.apply_commit_bundle(ROOM, &forged, None, Some(&peer()), NOW);
+    assert!(
+        matches!(
+            result,
+            Err(UpdateRefusal::Invalid("the commit is not one this hub can read"))
+        ),
+        "PLANT-UPDATE-BY-VALUE: a Commit carrying another member's Update by value was answered {result:?}"
+    );
+    assert_eq!(
+        p.store.room_epoch(ROOM).unwrap(),
+        epoch,
+        "the room's epoch is unchanged"
+    );
+    assert_eq!(p.store.list_participant_rows(ROOM).unwrap().len(), rows);
+}
