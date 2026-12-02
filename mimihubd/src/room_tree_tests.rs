@@ -85,18 +85,18 @@ fn a_bundle_that_passes_every_check_seeds_the_room() {
     assert_eq!(group.members().count(), 2);
 }
 
-/// A tree that leaves out a participant the hub lists does not seed the room. Revert check: drop the participant
-/// check, and the room is tracked.
+/// A participant the hub lists with no client in the tree does not stop the seed: protocol-07 §7.5 lets a room list a
+/// user none of whose clients is a member (an inactive participant).
 #[test]
-fn a_tree_without_a_listed_participant_does_not_seed() {
+fn a_listed_participant_with_no_client_does_not_stop_the_seed() {
     let p = hub();
     let room = room(&p);
     p.add_participant(ROOM, "mimi://example.com/u/carol", 1)
         .unwrap();
     seed(&p, &room, &example_peer());
     assert!(
-        p.room_tracking(ROOM).unwrap().is_none(),
-        "PLANT-SEED-PARTICIPANTS: a tree without a listed participant seeded the room"
+        p.room_tracking(ROOM).unwrap().is_some(),
+        "PLANT-SEED-INACTIVE: a listed participant with no client stopped the seed"
     );
 }
 

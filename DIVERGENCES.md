@@ -247,8 +247,9 @@ on the wire.
   on the hub moves the tree on from every Commit it accepts, so any `RatchetTreeOption` will do (a `distributionService`
   hub, from the room's second Commit). Seeding is trust on first use: a member that already holds the room's next epoch can seed a tree of its own
   making. It is narrowed by what the hub checks first: the GroupInfo is for the epoch after the Commit, signed by a
-  member of the tree it comes with; that member's provider is the peer that sent the bundle; and every participant the
-  hub lists for the room is a member of the tree. The hub records the group's id and which provider seeded the room,
+  member of the tree it comes with; that member's provider is the peer that sent the bundle; and every client in the
+  tree is a client of a user the room lists. A listed user need not have a client in the tree: protocol-07 §7.5 lets a
+  room list a participant none of whose clients is a member. The hub records the group's id and which provider seeded the room,
   and logs it. A room's creator is in its group's participant list from the group's creation, which no Commit carries,
   so for a room the hub has seen no Commit or participant for (one another provider's client made here), the list
   before its first Commit is the creator alone, the GroupInfo's signer.

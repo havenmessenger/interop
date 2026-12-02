@@ -6,6 +6,9 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`: a room's seed no longer needs a client in the tree for every participant listed, by the hub or by the
+  GroupContext: protocol-07 §7.5 lets a room list a participant none of whose clients is a member. Every client in the
+  tree is still a listed user's, and a listed entry still names a provider.
 - `mimi-core`: `KeyMaterialRequest::for_requester` builds a request from its requester's signature key and a
   TLS-encoded `Credential`, for a client whose MLS key and credential live in another library. The credential is
   bounded and must decode whole; the room must be named. The caller signs `to_be_signed()` and checks

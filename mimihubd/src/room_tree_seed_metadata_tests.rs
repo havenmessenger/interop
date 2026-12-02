@@ -29,12 +29,22 @@ pub(super) fn metadata_naming(room: &str) -> Vec<u8> {
 /// `p` given Alice's group, created with `room_metadata` (or none) in its GroupContext and Bob added, seeded from the
 /// bundle after that Commit; whether the room is tracked.
 pub(super) fn seed_into(p: &Provider, room_metadata: Option<Vec<u8>>) -> bool {
+    seed_listing(
+        p,
+        room_metadata,
+        &["mimi://example.com/u/alice", "mimi://example.com/u/bob"],
+    )
+}
+
+/// [`seed_into`], with the GroupContext's participant list naming `listed` (which must include Alice and Bob, whose
+/// clients the tree holds).
+pub(super) fn seed_listing(p: &Provider, room_metadata: Option<Vec<u8>>, listed: &[&str]) -> bool {
     let alice = Member::new("mimi://example.com/u/alice");
     let bob = Member::new("mimi://example.com/u/bob");
-    // Alice and Bob are listed in the GroupContext: every client in a seeded tree is a listed user's.
+    // Every client in a seeded tree is a listed user's.
     let listed = encode_participant_list_data(&ParticipantListData {
-        participants: ["mimi://example.com/u/alice", "mimi://example.com/u/bob"]
-            .into_iter()
+        participants: listed
+            .iter()
             .map(|user_uri| UserRolePair {
                 user_uri: user_uri.to_string(),
                 role_index: 1,
@@ -120,5 +130,36 @@ fn a_seed_keeps_its_group_contexts_room_metadata() {
         p.room_metadata(ROOM).unwrap(),
         None,
         "a GroupContext without metadata leaves the room with none"
+    );
+}
+
+/// A user the GroupContext lists with no client in the tree does not stop the seed (protocol-07 §7.5, an inactive
+/// participant), while a listed entry that names no provider still does.
+#[test]
+fn a_group_context_listing_an_inactive_participant_seeds() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    assert!(
+        seed_listing(
+            &p,
+            None,
+            &[
+                "mimi://example.com/u/alice",
+                "mimi://example.com/u/bob",
+                "mimi://example.com/u/carol",
+            ],
+        ),
+        "PLANT-SEED-CONTEXT-INACTIVE: a GroupContext listing a user with no client did not seed"
+    );
+    assert!(
+        !seed_listing(
+            &Provider::in_memory("hub.example").unwrap(),
+            None,
+            &[
+                "mimi://example.com/u/alice",
+                "mimi://example.com/u/bob",
+                "carol",
+            ],
+        ),
+        "a listed entry that names no provider does not seed"
     );
 }

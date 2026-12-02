@@ -1016,16 +1016,9 @@ impl Provider {
                 "its GroupInfo's signer is not of the provider that sent it",
             ));
         }
-        let members: Vec<String> = candidate
-            .members()
-            .filter_map(|member| user_uri(&member.credential, &member.signature_key))
-            .collect();
-        if listed
-            .iter()
-            .any(|user| !members.contains(&mimi_core::uri::canonical(user)))
-        {
-            return Err(Some("a participant the hub lists is not in its tree"));
-        }
+        // A listed participant need not have a client in the tree: protocol-07 §7.5 lets a room list a user none of whose
+        // clients is a member (an inactive participant). What the tree holds is checked the other way, below: every
+        // client is a listed user's.
         crate::didwebvh_rules::check_join(
             candidate.group_context(),
             candidate
@@ -1091,12 +1084,13 @@ impl Provider {
             .transpose()
             .map_err(|_| Some("its GroupContext's participant list does not decode"))?;
         if let Some(list) = &list {
-            if list.participants.iter().any(|pair| {
-                provider_of(&pair.user_uri).is_none()
-                    || !members.contains(&mimi_core::uri::canonical(&pair.user_uri))
-            }) {
+            if list
+                .participants
+                .iter()
+                .any(|pair| provider_of(&pair.user_uri).is_none())
+            {
                 return Err(Some(
-                    "a participant its GroupContext lists is not in its tree or names no provider",
+                    "a participant its GroupContext lists names no provider",
                 ));
             }
         }
