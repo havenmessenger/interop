@@ -432,7 +432,7 @@ impl Provider {
             "unsupported": {
                 "groupInfo_joining_code": "DIV-1: a GroupInfoRequest with a joining code is refused; preauthorized users are not read",
                 "assets_ohttp": "DIV-3: v1 is messaging-only",
-                "update_wire_endpoint_mixed_commits": "DIV-10: a Commit is applied when it carries participant-list changes, room-policy changes, or both (one change per policy component; a role list never beside a participant-list change, room-policy-04 §3), alone or with Add and Remove proposals beside it, and in a room whose tree this hub keeps an AppDataUpdate of the did_webvh_heads record (DIV-24); proposals by reference are accepted only when they are the ones this hub holds for a member's leave. A second change of one policy component, a role list beside a participant-list change, a Commit with no change, any other proposal type and any other proposal by reference are refused",
+                "update_wire_endpoint_mixed_commits": "DIV-10: a Commit is applied when it carries participant-list changes, room-policy changes, or both (one change per policy component; a role list never beside a participant-list change, room-policy-04 §3), alone or with Add and Remove proposals beside it, and in a room whose tree this hub keeps an AppDataUpdate of the did_webvh_heads record (DIV-24); proposals by reference are accepted only when they are the ones this hub holds: a member's leave, or a member's own Update renewing its leaf in a room whose tree this hub keeps, and a Commit that carries only held Updates changes no list and is applied. A second change of one policy component, a role list beside a participant-list change, a Commit with no change and no held Update, any other proposal type and any other proposal by reference are refused",
                 "reportAbuse_with_abusive_messages": "DIV-9: a report attaching an AbusiveMessage is refused (its Frank cannot yet be verified) - metadata-only reports are accepted"
             }
         });
@@ -2701,7 +2701,8 @@ mod tests {
     }
 
     /// What the directory says of a Commit sent to `update` is what the route does: Add and Remove beside its changes
-    /// are applied, proposals by reference are taken only for a held leave, and a second change of one kind is refused.
+    /// are applied, proposals by reference are taken only when held (a leave or a renewed leaf), and a second change of one
+    /// kind is refused.
     #[test]
     fn the_directory_says_which_commits_update_applies_and_which_it_refuses() {
         let p = Provider::in_memory("havenmessenger.com").unwrap();
@@ -2719,6 +2720,7 @@ mod tests {
         );
         assert!(applied.contains("Add and Remove"), "{said}");
         assert!(applied.contains("by reference"), "{said}");
+        assert!(applied.contains("held Updates changes no list"), "{said}");
         assert!(refused.ends_with("are refused"), "{said}");
     }
 
