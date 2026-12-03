@@ -1,5 +1,6 @@
 //! A room's seed checks the `room_metadata` its GroupContext carries as an update's is checked: it must decode within
-//! bounds and name the room being seeded (protocol-07 §10.4). A seed that passes keeps it as the room's metadata.
+//! bounds and name the room being seeded (protocol-07 §10.4). A seed that passes keeps it as the room's metadata, and
+//! the room's later Commits are taken as any tracked room's are.
 
 use mimi_core::participant_list::{
     encode_participant_list_data, ParticipantListData, UserRolePair,
@@ -8,7 +9,7 @@ use mimi_core::protocol_wire::{GroupInfoOption, GroupInfoRepresentation};
 use mimi_core::room_metadata::{encode_room_metadata, RoomMetadata, ROOM_METADATA_COMPONENT_ID};
 use openmls::prelude::tls_codec::Serialize as _;
 
-use crate::mls_fixtures::{add_and_join, group_info_after, Member};
+use crate::mls_fixtures::{add_and_join, add_commit, group_info_after, Member};
 use crate::peer::PeerIdentity;
 use crate::Provider;
 
@@ -162,4 +163,74 @@ fn a_group_context_listing_an_inactive_participant_seeds() {
         ),
         "a listed entry that names no provider does not seed"
     );
+}
+
+/// A room seeded from a GroupContext naming it in its `room_metadata` takes its next Commit as any tracked room does: an
+/// Add stages and merges, the tree moves to the next epoch, and the room's metadata is still the one it was seeded
+/// with. Revert check: refuse a Commit to a group carrying room metadata, and the Add does not stage.
+#[test]
+fn a_room_seeded_with_its_metadata_takes_its_next_commit() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let alice = Member::new("mimi://example.com/u/alice");
+    let bob = Member::new("mimi://example.com/u/bob");
+    let carol = Member::new("mimi://example.com/u/carol");
+    let listed = encode_participant_list_data(&ParticipantListData {
+        participants: ["alice", "bob", "carol"]
+            .iter()
+            .map(|name| UserRolePair {
+                user_uri: format!("mimi://example.com/u/{name}"),
+                role_index: 1,
+            })
+            .collect(),
+    })
+    .unwrap();
+    let metadata = metadata_naming(ROOM);
+    let mut group = alice.create_group_with(
+        GROUP,
+        &[
+            (ROOM_METADATA_COMPONENT_ID, metadata.clone()),
+            (crate::room_tree::PARTICIPANT_LIST_COMPONENT, listed),
+        ],
+    );
+    let (_commit, group_info, tree) = add_commit(&mut group, &alice, &[&bob]);
+    p.seed_room_tree(
+        ROOM,
+        0,
+        Some(&PeerIdentity::signed("example.com")),
+        &GroupInfoOption {
+            representation: GroupInfoRepresentation::Full,
+            payload: group_info,
+        },
+        &[&[1u8][..], &tree].concat(),
+    );
+    let tracking = p
+        .room_tracking(ROOM)
+        .unwrap()
+        .expect("the room is seeded with its metadata");
+    let (commit, group_info, _tree) = add_commit(&mut group, &alice, &[&carol]);
+    let staged = p
+        .stage_tracked_commit(
+            ROOM,
+            &tracking,
+            &commit,
+            Some(&GroupInfoOption {
+                representation: GroupInfoRepresentation::Full,
+                payload: group_info,
+            }),
+        )
+        .expect("PLANT-SEEDED-METADATA-COMMIT: the next Commit of a room seeded with its metadata stages");
+    p.merge_tracked_commit(staged).unwrap();
+    let group = openmls::prelude::PublicGroup::load(
+        &p.store.groups(),
+        &openmls::prelude::GroupId::from_slice(GROUP),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        group.group_context().epoch().as_u64(),
+        2,
+        "the tree moved on"
+    );
+    assert_eq!(group.members().count(), 3);
+    assert_eq!(p.room_metadata(ROOM).unwrap(), Some(metadata));
 }
