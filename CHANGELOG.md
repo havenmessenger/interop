@@ -6,6 +6,8 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimi-core`: `commit_wire::UnreadAppData` carries `update`, the AppDataUpdate's bytes as sent (empty for a remove), so
+  a caller that reads the component has them. **Breaking for a caller that builds or destructures `UnreadAppData`.**
 - `mimi-core`: `commit_wire::decode_proposal_message` reads an `Update` proposal, as `ReadProposal::Update` with the
   LeafNode as encoded. **Breaking for a caller matching `ReadProposal` exhaustively.**
 - `mimihubd`: a lone `Update` proposal in an `update` is held for the room's next Commit, as a leave is, in a room whose
