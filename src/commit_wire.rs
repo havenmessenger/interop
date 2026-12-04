@@ -542,6 +542,8 @@ pub struct UnreadAppData {
     pub component: u16,
     /// Whether it removes the component (`op` remove) rather than updating it.
     pub remove: bool,
+    /// The update's bytes as sent, for a caller that reads the component; empty for a removal.
+    pub update: Vec<u8>,
 }
 
 /// What a `PublicMessage`-wrapped Commit proposes: its participant-list and room-policy changes by value (in a combination
@@ -731,10 +733,16 @@ pub fn decode_commit_proposals(bytes: &[u8]) -> Result<DecodedCommit, WireError>
                 let (payload, tail) = read_opaque_vec(body, "Proposal.custom_payload")?;
                 let (component, after_component) =
                     read_u16(&payload, "AppDataUpdate.component_id")?;
-                let (op, _) = read_u8(after_component, "AppDataUpdate.op")?;
+                let (op, after_op) = read_u8(after_component, "AppDataUpdate.op")?;
+                let update = if op == APP_DATA_UPDATE_OP_UPDATE {
+                    read_opaque_vec(after_op, "AppDataUpdate.update")?.0
+                } else {
+                    Vec::new()
+                };
                 unread_app_data.push(UnreadAppData {
                     component,
                     remove: op == APP_DATA_UPDATE_OP_REMOVE,
+                    update,
                 });
                 at = tail;
             }

@@ -86,7 +86,7 @@ fn an_add_of_any_credential_type_decodes() {
     assert_eq!(decoded.adds[1].key_package, other);
 }
 
-/// An AppDataUpdate for a component this crate does not read is handed back, with its operation, beside the changes it
+/// An AppDataUpdate for a component this crate does not read is handed back, with its operation and its update's bytes, beside the changes it
 /// does read; a removal of a component it reads is handed back too, as it is not a change this crate reads. Revert
 /// check: refuse such an update, and the Commit does not decode.
 #[test]
@@ -97,16 +97,19 @@ fn an_unread_app_data_update_is_handed_back() {
         app_data_update(0xF0F0, APP_DATA_UPDATE_OP_REMOVE, None),
     ]))
     .expect("PLANT-CORE-UNREAD: an unread AppDataUpdate was refused");
+    // PLANT-CORE-UNREAD-UPDATE: the update's bytes are not handed back.
     assert_eq!(
         decoded.unread_app_data,
         vec![
             UnreadAppData {
                 component: 0xF013,
-                remove: false
+                remove: false,
+                update: b"record".to_vec(),
             },
             UnreadAppData {
                 component: 0xF0F0,
-                remove: true
+                remove: true,
+                update: Vec::new(),
             },
         ]
     );
@@ -121,7 +124,8 @@ fn an_unread_app_data_update_is_handed_back() {
         removal.unread_app_data,
         vec![UnreadAppData {
             component: participant_list,
-            remove: true
+            remove: true,
+            update: Vec::new(),
         }]
     );
 }
