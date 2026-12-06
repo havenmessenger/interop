@@ -43,6 +43,8 @@ fn with_role_1() -> Vec<Role> {
         role_name: "banned".into(),
         capabilities: vec![],
         authorized_role_changes: vec![],
+        maximum_participants: None,
+        maximum_active_participants: None,
     });
     roles
 }

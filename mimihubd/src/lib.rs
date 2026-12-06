@@ -2544,12 +2544,16 @@ mod tests {
                     role_name: "non-participant".into(),
                     capabilities: vec![],
                     authorized_role_changes: vec![],
+                    maximum_participants: None,
+                    maximum_active_participants: None,
                 },
                 Role {
                     role_index: 1,
                     role_name: "banned".into(),
                     capabilities: vec![],
                     authorized_role_changes: vec![],
+                    maximum_participants: None,
+                    maximum_active_participants: None,
                 },
                 Role {
                     role_index: 2,
@@ -2570,12 +2574,16 @@ mod tests {
                             target_role_indexes: vec![0, 1],
                         },
                     ],
+                    maximum_participants: None,
+                    maximum_active_participants: None,
                 },
                 Role {
                     role_index: 3,
                     role_name: "member".into(),
                     capabilities: vec![Capability::SendMessage],
                     authorized_role_changes: vec![],
+                    maximum_participants: None,
+                    maximum_active_participants: None,
                 },
             ],
         }
@@ -2652,6 +2660,8 @@ mod tests {
                 role_name: "admin".into(),
                 capabilities: vec![Capability::AddParticipant],
                 authorized_role_changes: vec![],
+                maximum_participants: None,
+                maximum_active_participants: None,
             }],
         };
         assert!(

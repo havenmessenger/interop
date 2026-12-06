@@ -216,10 +216,10 @@ impl<'a> Reader<'a> {
 /// enforces.
 ///
 /// Kept: `role_index`, `role_name`, the capabilities the hub enforces ([`capability_from_wire`]; the rest are read and
-/// dropped, and a capability listed twice counts once) and `authorized_role_changes`. Read and not kept: the
-/// description and the four participant-count constraints. A role is refused when its minimum participant count
-/// exceeds its maximum (or the active ones do), and the list when a `role_index` repeats; the reserved and dangling
-/// index rules of [`crate::room_policy::RoomPolicy::validate`] apply when the roles are put into a policy.
+/// dropped, and a capability listed twice counts once), `authorized_role_changes` and the two maximum participant-count
+/// constraints. Read and not kept: the description and the two minimum constraints. A role is refused when its minimum
+/// participant count exceeds its maximum (or the active ones do), and the list when a `role_index` repeats; the
+/// reserved and dangling index rules of [`crate::room_policy::RoomPolicy::validate`] apply when the roles are put into a policy.
 pub fn decode_role_data(bytes: &[u8]) -> Result<Vec<Role>, RoomPolicyError> {
     const WHAT: &str = "RoleData";
     let mut top = Reader::new(bytes);
@@ -317,6 +317,8 @@ fn decode_role(reader: &mut Reader<'_>) -> Result<Role, RoomPolicyError> {
         role_name,
         capabilities,
         authorized_role_changes,
+        maximum_participants: max_participants,
+        maximum_active_participants: max_active,
     })
 }
 
@@ -413,9 +415,9 @@ pub fn encode_role_data(roles: &[Role]) -> Vec<u8> {
         }
         put_run(&mut list, &capabilities);
         list.extend_from_slice(&0u32.to_be_bytes());
-        put_optional(&mut list, None);
+        put_optional(&mut list, role.maximum_participants);
         list.extend_from_slice(&0u32.to_be_bytes());
-        put_optional(&mut list, None);
+        put_optional(&mut list, role.maximum_active_participants);
         let mut changes = Vec::new();
         for change in &role.authorized_role_changes {
             changes.extend_from_slice(&change.from_role_index.to_be_bytes());

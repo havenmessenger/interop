@@ -34,6 +34,26 @@ fn a_role_written_by_hand_is_read_field_by_field() {
     assert!(roles[0].authorized_role_changes.is_empty());
 }
 
+/// The two maximum constraints are kept as read and written back as they were; the minimums are read and dropped.
+/// Revert check: write None for the maxima (the encoder before they were kept), and the second half fails.
+#[test]
+fn the_maximum_participant_constraints_are_kept() {
+    // ONE_ROLE with minimum_participants 2, maximum 9, minimum_active 0, maximum_active 4.
+    let role =
+        "23 00000002 05 61646d696e 00 04 0000 0100 00000002 01 00000009 00000000 01 00000004 00";
+    let roles = decode_role_data(&hex(role)).unwrap();
+    assert_eq!(roles[0].maximum_participants, Some(9));
+    assert_eq!(roles[0].maximum_active_participants, Some(4));
+    let none = decode_role_data(&hex(ONE_ROLE)).unwrap();
+    assert_eq!(none[0].maximum_participants, None);
+    assert_eq!(none[0].maximum_active_participants, None);
+    assert_eq!(
+        decode_role_data(&encode_role_data(&roles)).unwrap()[0].maximum_participants,
+        Some(9),
+        "PLANT-ROLE-MAXIMUM-WRITTEN: the encoder dropped maximum_participants_constraint"
+    );
+}
+
 #[test]
 fn a_base_policy_written_by_hand_is_read_field_by_field() {
     // fixed_membership 1, parent_dependant 0, no parent, multi_device 1, max_clients 100, no max_users,
@@ -74,12 +94,16 @@ fn sample_roles() -> Vec<Role> {
                     target_role_indexes: vec![0, 1],
                 },
             ],
+            maximum_participants: None,
+            maximum_active_participants: None,
         },
         Role {
             role_index: 3,
             role_name: "member".into(),
             capabilities: vec![Capability::SendMessage],
             authorized_role_changes: vec![],
+            maximum_participants: Some(50),
+            maximum_active_participants: Some(10),
         },
     ]
 }
@@ -269,6 +293,8 @@ fn a_role_list_with_the_reserved_names_is_for_the_policy_to_judge() {
         role_name: "gone".into(),
         capabilities: vec![],
         authorized_role_changes: vec![],
+        maximum_participants: None,
+        maximum_active_participants: None,
     }];
     let decoded = decode_role_data(&encode_role_data(&roles)).unwrap();
     let policy = crate::room_policy::RoomPolicy {

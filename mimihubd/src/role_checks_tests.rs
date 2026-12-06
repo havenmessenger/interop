@@ -25,6 +25,8 @@ fn role(index: u32, capabilities: Vec<Capability>, changes: &[(u32, &[u32])]) ->
                 target_role_indexes: to.to_vec(),
             })
             .collect(),
+        maximum_participants: None,
+        maximum_active_participants: None,
     }
 }
 

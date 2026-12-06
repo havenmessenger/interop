@@ -14,6 +14,8 @@ fn policy(capabilities: Vec<Capability>) -> RoomPolicy {
             role_name: "member".into(),
             capabilities,
             authorized_role_changes: Vec::new(),
+            maximum_participants: None,
+            maximum_active_participants: None,
         }],
     }
 }

@@ -145,6 +145,8 @@ fn neutral_room_policy() -> RoomPolicy {
                 role_name: "banned".into(),
                 capabilities: vec![],
                 authorized_role_changes: vec![],
+                maximum_participants: None,
+                maximum_active_participants: None,
             },
             Role {
                 role_index: ROLE_ADMIN,
@@ -172,6 +174,8 @@ fn neutral_room_policy() -> RoomPolicy {
                         target_role_indexes: vec![ROLE_MEMBER],
                     },
                 ],
+                maximum_participants: None,
+                maximum_active_participants: None,
             },
             // A member may leave: RemoveSelf, and its own role's change to 0 (room-policy-04 §8.1.2). It may add a
             // client of its own user by an Add once one of its clients is in the group (§8.1.1 canAddOwnClient); by an
@@ -188,6 +192,8 @@ fn neutral_room_policy() -> RoomPolicy {
                     from_role_index: ROLE_MEMBER,
                     target_role_indexes: vec![0],
                 }],
+                maximum_participants: None,
+                maximum_active_participants: None,
             },
         ],
     }

@@ -44,6 +44,8 @@ fn roles(member_adds_own_client: bool) -> Vec<Role> {
                 target_role_indexes: vec![0],
             },
         ],
+        maximum_participants: None,
+        maximum_active_participants: None,
     };
     let mut member = vec![Capability::SendMessage, Capability::RemoveSelf];
     if member_adds_own_client {

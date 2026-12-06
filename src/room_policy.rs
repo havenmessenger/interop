@@ -91,11 +91,27 @@ pub struct Role {
     pub capabilities: Vec<Capability>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authorized_role_changes: Vec<SingleSourceRoleChangeTargets>,
+    /// `maximum_participants_constraint`: at most this many users may hold the role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_participants: Option<u32>,
+    /// `maximum_active_participants_constraint`: at most this many users holding the role may have a client in the
+    /// room's MLS group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_active_participants: Option<u32>,
 }
 
 impl Role {
     pub fn has(&self, cap: Capability) -> bool {
         self.capabilities.contains(&cap)
+    }
+
+    /// The roles a transition out of `from_role_index` may move a user into, from this role's
+    /// `authorized_role_changes`; none when it names no such transition.
+    pub fn targets_from(&self, from_role_index: u32) -> &[u32] {
+        self.authorized_role_changes
+            .iter()
+            .find(|change| change.from_role_index == from_role_index)
+            .map_or(&[], |change| change.target_role_indexes.as_slice())
     }
 }
 
@@ -148,8 +164,14 @@ impl RoomPolicy {
     }
 
     /// P1 + structural validation: role indices unique; the reserved indices, if present, are well-formed
-    /// (1 = "banned"); a non-participant/banned role must not carry capabilities; and every ordinary
-    /// role reference in an authorized role-change transition names a defined role.
+    /// (1 = "banned"); and every ordinary role reference in an authorized role-change transition names a defined role.
+    ///
+    /// Capabilities on the reserved roles: role 0 holds those of a user who is not in the room, and of the capabilities
+    /// modelled here that is `canOpenJoin` alone, which room-policy-04 §8.1.1 puts on role 0 and forbids on any other
+    /// role; role 0 holding it names, in its `authorized_role_changes` entry from role 0, the roles a user joining that
+    /// way may take. A policy whose role 0 holds `canOpenJoin` without that entry validates: the draft's requirement for
+    /// the entry is applied when a user joins, which is then refused for want of a role to take (DIVERGENCES). Role 1,
+    /// the banned role, holds none.
     pub fn validate(&self) -> Result<(), RoomPolicyError> {
         let mut seen = std::collections::HashSet::new();
         for r in &self.roles {
@@ -164,11 +186,20 @@ impl RoomPolicy {
                     "role_index 1 is reserved and MUST be named \"banned\"".to_string(),
                 ));
             }
-            if (r.role_index == ROLE_NON_PARTICIPANT || r.role_index == ROLE_BANNED)
-                && !r.capabilities.is_empty()
-            {
+            if r.role_index == ROLE_BANNED && !r.capabilities.is_empty() {
+                return Err(RoomPolicyError::RoleDefinition(
+                    "the banned role 1 must hold no capabilities".to_string(),
+                ));
+            }
+            if r.role_index == ROLE_NON_PARTICIPANT {
+                if r.capabilities.iter().any(|c| *c != Capability::OpenJoin) {
+                    return Err(RoomPolicyError::RoleDefinition(
+                        "role 0 may hold canOpenJoin and no other capability".to_string(),
+                    ));
+                }
+            } else if r.has(Capability::OpenJoin) {
                 return Err(RoomPolicyError::RoleDefinition(format!(
-                    "reserved role {} must hold no capabilities",
+                    "role {} holds canOpenJoin, which MUST NOT appear in a non-zero role (room-policy-04 §8.1.1)",
                     r.role_index
                 )));
             }
@@ -333,6 +364,10 @@ pub fn validate_commit_component_exclusivity(
 mod self_tests;
 
 #[cfg(test)]
+#[path = "room_policy_open_join_tests.rs"]
+mod open_join_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -342,6 +377,8 @@ mod tests {
             role_name: name.into(),
             capabilities: caps,
             authorized_role_changes: vec![],
+            maximum_participants: None,
+            maximum_active_participants: None,
         }
     }
 
@@ -373,6 +410,8 @@ mod tests {
                     target_role_indexes: vec![3],
                 },
             ],
+            maximum_participants: None,
+            maximum_active_participants: None,
         };
         let member = member_role(3, "member", vec![Capability::SendMessage]);
         let banned = member_role(ROLE_BANNED, "banned", vec![]);
@@ -443,6 +482,8 @@ mod tests {
                             target_role_indexes: vec![ROLE_NON_PARTICIPANT, ROLE_BANNED],
                         },
                     ],
+                    maximum_participants: None,
+                    maximum_active_participants: None,
                 },
                 member_role(3, "member", vec![]),
             ],
@@ -537,6 +578,8 @@ mod tests {
                 from_role_index: 3,
                 target_role_indexes: vec![6],
             }],
+            maximum_participants: None,
+            maximum_active_participants: None,
         };
         let member = member_role(3, "member", vec![Capability::SendMessage]);
         // role 6's own graph permits 3->7 - a decoy the actor (junior_mod) never authorized.
@@ -548,6 +591,8 @@ mod tests {
                 from_role_index: 3,
                 target_role_indexes: vec![7],
             }],
+            maximum_participants: None,
+            maximum_active_participants: None,
         };
         let target_role = member_role(7, "target_role", vec![]);
         let p = RoomPolicy {

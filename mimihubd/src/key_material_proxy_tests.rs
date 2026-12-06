@@ -35,6 +35,8 @@ fn role(index: u32, capabilities: Vec<Capability>) -> Role {
             from_role_index: 0,
             target_role_indexes: vec![3],
         }],
+        maximum_participants: None,
+        maximum_active_participants: None,
     }
 }
 

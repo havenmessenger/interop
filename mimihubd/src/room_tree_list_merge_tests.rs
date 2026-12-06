@@ -46,6 +46,8 @@ fn roles() -> Vec<Role> {
                 target_role_indexes: to.to_vec(),
             })
             .collect(),
+        maximum_participants: None,
+        maximum_active_participants: None,
     };
     vec![
         role(

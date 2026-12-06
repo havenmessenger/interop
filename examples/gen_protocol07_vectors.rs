@@ -388,6 +388,8 @@ fn main() {
         role_name: "member".into(),
         capabilities: vec![Capability::SendMessage],
         authorized_role_changes: Vec::new(),
+        maximum_participants: None,
+        maximum_active_participants: None,
     }]);
     let base = encode_base_room_policy(&BaseRoomPolicy::default(), None);
     let (remove_commit, remove_group_info) = as_commit(&remove_position_1);

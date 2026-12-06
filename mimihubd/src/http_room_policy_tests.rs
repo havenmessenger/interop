@@ -22,6 +22,8 @@ fn role(index: u32, name: &str, capabilities: Vec<Capability>) -> Role {
         role_name: name.into(),
         capabilities,
         authorized_role_changes: vec![],
+        maximum_participants: None,
+        maximum_active_participants: None,
     }
 }
 
