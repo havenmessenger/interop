@@ -323,6 +323,60 @@ pub(crate) fn external_commit(
     )
 }
 
+/// [`external_commit`], the Commit also carrying `updates` (component, update, the component's value after it) as
+/// AppDataUpdate proposals: an unlisted user adding itself to the participant list as it joins.
+pub(crate) fn external_commit_updating(
+    group_info: &[u8],
+    tree: RatchetTreeIn,
+    joiner: &Member,
+    updates: &[(u16, Vec<u8>, Vec<u8>)],
+) -> Vec<u8> {
+    use openmls::prelude::tls_codec::Deserialize as _;
+    let info =
+        openmls::messages::group_info::VerifiableGroupInfo::tls_deserialize_exact(group_info)
+            .unwrap();
+    let mut builder = MlsGroup::external_commit_builder()
+        .with_ratchet_tree(tree)
+        .with_config(
+            MlsGroupJoinConfig::builder()
+                .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
+                .build(),
+        )
+        .build_group(&joiner.provider, info, joiner.credential.clone())
+        .unwrap()
+        .leaf_node_parameters(
+            LeafNodeParameters::builder()
+                .with_capabilities(capabilities())
+                .build(),
+        );
+    for (component, update, _) in updates {
+        builder = builder.add_app_data_update_proposal(AppDataUpdateProposal::update(
+            *component,
+            update.clone(),
+        ));
+    }
+    let mut stage = builder.load_psks(joiner.provider.storage()).unwrap();
+    let mut updater = stage.app_data_dictionary_updater();
+    for (component, _, value) in updates {
+        updater.set(openmls::component::ComponentData::from_parts(
+            *component,
+            value.clone().into(),
+        ));
+    }
+    stage.with_app_data_dictionary_updates(updater.changes());
+    let (_group, bundle) = stage
+        .build(
+            joiner.provider.rand(),
+            joiner.provider.crypto(),
+            &joiner.signer,
+            |_| true,
+        )
+        .unwrap()
+        .finalize(&joiner.provider)
+        .unwrap();
+    bundle.into_commit().tls_serialize_detached().unwrap()
+}
+
 /// The group's current GroupInfo, signed by `by`, without the ratchet tree in it, as the bare `GroupInfo` a bundle's
 /// `GroupInfoOption` carries (not wrapped in an MLSMessage).
 pub(crate) fn group_info_after(group: &MlsGroup, by: &Member) -> Vec<u8> {

@@ -65,7 +65,7 @@ mechanism and a client calls it.
 
 | ID | § | Requirement | Status | Where |
 |---|---|---|---|---|
-| G1 | 5.6 | Hub checks the joiner's authorization before returning GroupInfo | Implemented | Signature, the credential's provider, and who may join (`canAddOwnClient`, `canOpenJoin`); joining codes and preauthorization not built (DIV-1) |
+| G1 | 5.6 | Hub checks the joiner's authorization before returning GroupInfo | Implemented | Signature, the credential's provider, and who may join (`canAddOwnClient`, `canOpenJoin` into a role role 0 offers, DIV-26); joining codes and preauthorization not built (DIV-1) |
 | G2 | 5.6 | GroupInfoResponse encrypted and signed by the hub | Implemented | `EncryptWithLabel` to the request's key, signed by `MIMI_HUB_MLS_KEY` as `hub_sender` (DIV-1) |
 | G3 | 5.6 | An external Commit is accepted where the room allows it | Implemented | Tracked rooms; refused while proposals are held (no `externalProposals` staple, DIV-1) |
 | G4 | 5.6 | The room's operational policy (room-policy-04 §7.1) is kept and `external_commit_allowed` enforced | Implemented | Other fields kept, not enforced; changes need `canChangeMlsOperationalPolicies` (DIV-18) |
@@ -127,7 +127,7 @@ mechanism and a client calls it.
 | P1 | 3 | One role at a time; role 0 no-role, role 1 banned | Implemented | `src/room_policy.rs`; a ban into role 1 needs role 1 defined |
 | P2 | 3, 8.6 | A role-list change is not in the same Commit as a participant-list change | Implemented | `check_changes` |
 | P3 | 5 | Fixed membership, `max_clients`, `max_users` | Partly | Kept, not enforced on a Commit (DIV-15) |
-| P4 | 8.1 | Who may make a role change (`authorized_role_changes`, `canBan`, ...) | Implemented for tracked rooms | Each change authorized for its proposer, `canRemoveSelf` for one's own leave; `canChangeOwnRole`, counts and Removes without a list change not built yet; untracked rooms not checked (DIV-15) |
+| P4 | 8.1 | Who may make a role change (`authorized_role_changes`, `canBan`, ...) | Implemented for tracked rooms | Each change authorized for its proposer, `canRemoveSelf` for one's own leave; an open join takes a role role 0 offers, below its `maximum_participants_constraint`, and none with a `maximum_active_participants_constraint` (DIV-26); `canChangeOwnRole`, other counts and Removes without a list change not built yet; untracked rooms not checked (DIV-15) |
 | P7 | 8.6 | Who may change the room's roles, base policy and operational policy | Implemented for tracked rooms | `canChangeRoleDefinitions`, `canChangeRoomMembershipStyle`, `canChangeMlsOperationalPolicies` for the proposer (DIV-15, DIV-18) |
 | P5 | 8.3 | Hub enforces `canSendMessage` | Implemented | `authorize_sender`, by the sender's role |
 | P6 | 9 | One stored policy is the authority at each check | Implemented | `room_policy` table |

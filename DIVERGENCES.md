@@ -24,7 +24,7 @@ A client can join a room by external Commit (protocol-07 §5.6), as the drafts d
   (`external_commit_when_unset = "deny"` in the hub policy).
 - **Who may join**: a listed participant whose role holds `canAddOwnClient` (a new client of its user), or an unlisted
   user when role 0 holds `canOpenJoin`, whose external Commit then adds that user, and only that user, to the
-  participant list. A room with no roles has no role checks (room-policy PR #52: "A room that has no `roles_list` has no role-based restrictions."). Preauthorized users are not read and
+  participant list, into a role role 0 offers (DIV-26). A room with no roles has no role checks (room-policy PR #52: "A room that has no `roles_list` has no role-based restrictions."). Preauthorized users are not read and
   joining codes are refused: not built yet.
 - **`POST /groupInfo/{roomId}`**: the request's `SignWithLabel` must verify, its BasicCredential must name a user of
   the provider the request's proof authenticates, and the user must be one who may join. The answer is the room's last
@@ -541,7 +541,8 @@ Commit. A change to another user needs the capability its transition needs (`can
 which works through the Preauthorized users component this hub does not read yet: such a change is refused until that
 is built. In a tracked room a Remove with no participant-list change is checked against the tree: it removes the
 proposer's own client (`canRemoveOwnClient`) or is a kick (`canKick`), and no client's new leaf names another user
-(`mimihubd/src/list_leaves.rs`). Not checked yet: the participant-count constraints, and who may add a further client
+(`mimihubd/src/list_leaves.rs`). Not checked yet: the participant-count constraints, except on an open join (DIV-26),
+and who may add a further client
 of a listed user outside an external Commit (DIV-25). An untracked room's Commit sender is a leaf index the hub cannot map to
 a member: by default its changes that need a proposer are taken only in the Commit that gives the hub the tree, whose
 committer is the GroupInfo's signer (DIV-10); on `untracked_rooms = "accept"` none of this is checked.
@@ -559,8 +560,8 @@ takes its first role list by Commit only on `untracked_rooms = "accept"`. The op
 a tracked room.
 `canSendMessage` is enforced where the hub sees the sender, on `submitMessage`, by the sender's role (§8.3). The other capability values (uploads, calls, room attributes
 and the rest of the registry, which is open to additions) are read for their shape and not carried, so a
-role that lists them is accepted. The description and the four participant-count constraints are
-read and not kept. Of a base policy: `fixed_membership`, `parent_dependant`, `max_clients`,
+role that lists them is accepted. The two maximum participant-count constraints are kept and read on an open join
+(DIV-26); the description and the two minimum constraints are read and not kept. Of a base policy: `fixed_membership`, `parent_dependant`, `max_clients`,
 `max_users` and `discoverable`; the rest is read and not kept. **Kept is not enforced for the membership limits:** a
 Commit that grows a `fixed_membership` room, or takes a room past `max_clients` or `max_users`, is not refused; the
 hub checks only that a fixed-membership room's roles hold no `canAddParticipant` (room-policy-04 §5). A value is refused when it does not end
@@ -596,8 +597,9 @@ Where room-policy-04 leaves a rule open, this is what the hub does. The issues a
   canBan and canUnban capabilities, a role with role_index = 1 needs to exist"), so a ban into an undefined role 1,
   or any change into a role the list does not define, is refused while the list itself is accepted. A capability listed twice counts once. Two `authorized_role_changes`
   entries with the same `from_role_index` are both honoured: a change is authorized when any entry permits it.
-- [#31](https://github.com/ietf-wg-mimi/mimi-room-policy/issues/31), when role constraints are checked: the four
-  participant-count constraints are read and not kept, so the hub enforces them at no point in a commit.
+- [#31](https://github.com/ietf-wg-mimi/mimi-room-policy/issues/31), when role constraints are checked: the hub reads
+  the two maximum constraints only when an open join adds a user to a role (DIV-26), and enforces no count at any other
+  point in a commit.
 - [#37](https://github.com/ietf-wg-mimi/mimi-room-policy/issues/37),
   [#40](https://github.com/ietf-wg-mimi/mimi-room-policy/issues/40) and
   [#41](https://github.com/ietf-wg-mimi/mimi-room-policy/issues/41), fixed-membership and parent-dependent
@@ -899,3 +901,35 @@ holds `canAddOwnClient`; a hub that enforces it refuses the others, and this one
 The neutral lane profile (`client_lane_rooms.rs`) gives `canAddOwnClient` to its admin and member roles, so in a room
 the client lane creates a participant's second device joins by its user's Add. A room created before that keeps the
 roles it was created with.
+
+## DIV-26 - open joins: role 0, its targets, and the participant-count constraints
+
+room-policy-04 §8.1.1 on `canOpenJoin`: "when this capability appears on role zero, any user who is not already in
+the participant list can add itself externally, with certain conditions. The `authorized_role_changes` list MUST have
+an entry with `from_role_index` equal to zero. The holder can add itself with any non-zero `target_role_indexes` from
+that entry, if the action respects both the `maximum_participants_constraint` (if present) and
+`maximum_active_participants_constraint` (if present) for the added user's target role. `canOpenJoin` MUST NOT appear
+in any non-zero role."
+
+What the hub does (`mimi_core::room_policy::RoomPolicy::validate`, `mimihubd/src/external_join.rs`):
+
+- **Role 0 holds `canOpenJoin` and nothing else.** A policy with `canOpenJoin` on any other role is refused. One
+  whose role 0 holds any other capability is refused too, which the draft does not require: this hub reads role 0 as
+  the role of a user who is not in the room, and no capability it enforces other than `canOpenJoin` acts for such a
+  user.
+- **The entry from role 0 is required at the join, not when the policy is read.** A policy whose role 0 holds
+  `canOpenJoin` with no entry from role 0 validates, and an open join into the room is refused, `open-join-no-target`: there is no role to take. The draft's MUST can be read either way;
+  read at the join, no room is open without the entry and a policy that omits it is still taken.
+- **The role taken** is the one the joiner's participant-list addition names. It must be a non-zero role named in role
+  0's entry from role 0 and defined in the list (`role-not-offered`); an addition into role 0 is malformed before the
+  policy is read.
+- **`maximum_participants_constraint`** of that role is counted against the room's participant list as the hub keeps
+  it: a role already held by that many users takes no open join (`room-full`).
+- **`maximum_active_participants_constraint`**: the hub does not count which participants have a client in the group,
+  so a role that carries this constraint takes no open join at all (`active-limit-unenforced`). Refusing keeps the
+  constraint true; a hub that counts active participants would take the join below the limit.
+- **Joining codes and preauthorized users** (`canUseJoinCode`, the `preauth_list` component) are not built: an unlisted
+  user whose room's role 0 lacks `canOpenJoin` is refused, `no-open-join`, whatever else might have let it join.
+
+A user who may join is the one who may fetch the room's GroupInfo (DIV-1): an unlisted user may fetch it when an open
+join into some role role 0 offers would be taken now.

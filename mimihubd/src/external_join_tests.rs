@@ -409,6 +409,9 @@ fn a_peer_never_sends_an_external_commit_for_a_user_of_this_hub() {
     assert!(as_lane.is_ok(), "{as_lane:?}");
 }
 
+#[path = "external_open_join_tests.rs"]
+mod open_join;
+
 mod group_info_route {
     use std::sync::{Arc, Mutex};
 

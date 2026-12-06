@@ -6,6 +6,16 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimi-core`: a room policy's role 0 may hold `canOpenJoin`; it was refused with any capability. `canOpenJoin` on any
+  other role is refused, and role 0 holds no other capability. A role keeps its `maximum_participants` and
+  `maximum_active_participants` constraints, read and written by the `RoleData` codec and kept in a policy's JSON (a
+  policy kept before reads with neither); `Role::targets_from` gives the roles an entry offers. **Breaking for a caller
+  that builds a `Role` literal.**
+- `mimihubd`: an open join (an unlisted user's external Commit adding itself to the list) takes a non-zero role role 0
+  offers from role 0, below that role's `maximum_participants_constraint`. Refusals are named: `no-open-join`,
+  `open-join-no-target` (role 0 holds `canOpenJoin` and has no entry from role 0), `role-not-offered`, `room-full`, and
+  `active-limit-unenforced` (the role carries a `maximum_active_participants_constraint`, which the hub does not count).
+  An unlisted user may fetch the GroupInfo when such a join would be taken. DIVERGENCES DIV-26.
 - `mimihubd`: the neutral lane profile gives `canAddOwnClient` to its admin and member roles, so in a room the client
   lane creates a participant may add a further client of its own user by Add (room-policy-04 §8.1.1). External Commits
   stay refused there. A room created before keeps its roles. DIVERGENCES DIV-25: the hub does not yet check who adds a
