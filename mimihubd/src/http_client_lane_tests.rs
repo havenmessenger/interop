@@ -205,7 +205,7 @@ async fn a_key_package_with_a_credential_the_hub_does_not_read_is_refused() {
         .provider
         .lock()
         .unwrap()
-        .lane_key_package_count(BOB, now_unix())
+        .lane_key_package_count(BOB, None, now_unix())
         .unwrap();
     assert_eq!(stored, (0, false), "nothing was stored");
     let bobs = STANDARD.encode(real_keypackage_for(BOB.as_bytes()));

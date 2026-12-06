@@ -6,6 +6,11 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`, `mimihubd-api`: a user's KeyPackages are kept per client on the client lane. `publishKeyPackages` takes
+  an optional `client` tag, and `keyPackageCount` and `withdrawKeyPackages` take `{"client": …}` to count or withdraw
+  that client's alone; without one they act on every package of the user, as before. `info` says
+  `key_package_clients: true`. A key-material claim takes any client's package. Stores gain a `client` column; rows
+  written before it are untagged.
 - `mimi-core`: `commit_wire::UnreadAppData` carries `update`, the AppDataUpdate's bytes as sent (empty for a remove), so
   a caller that reads the component has them. **Breaking for a caller that builds or destructures `UnreadAppData`.**
 - `mimi-core`: `commit_wire::decode_proposal_message` reads an `Update` proposal, as `ReadProposal::Update` with the

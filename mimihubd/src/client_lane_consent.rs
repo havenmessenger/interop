@@ -308,7 +308,7 @@ impl Provider {
     /// `user` opts out: their KeyPackages are withdrawn, and, unless the policy keeps them, their consent decisions and
     /// the requests made of them are cleared. Returns (KeyPackages withdrawn, consent rows cleared).
     pub fn lane_opt_out(&self, user: &str) -> anyhow::Result<(usize, usize)> {
-        let withdrawn = self.lane_withdraw(user)?;
+        let withdrawn = self.lane_withdraw(user, None)?;
         let cleared = if self.policy.consent_kept_at_opt_out {
             0
         } else {

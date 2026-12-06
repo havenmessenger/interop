@@ -171,6 +171,10 @@ pub struct Info {
     /// How the push stands, for a hub that pushes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_status: Option<PushStatus>,
+    /// Whether the hub keeps a pool of KeyPackages per client of a user ([`KeyPackageScope`]). A hub without it counts
+    /// and withdraws every package of the user whatever a request names, so a client sends a tag only when this says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key_package_clients: bool,
 }
 
 /// What `createRoom` answers (its request is `{}`): the room, the role its creator holds, and the app data components
@@ -213,6 +217,31 @@ pub struct UpdateRequest {
 #[serde(deny_unknown_fields)]
 pub struct PublishRequest {
     pub key_packages: Vec<String>,
+    /// The client of the user's they are published for (see [`KeyPackageScope`]); left out, they are untagged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+}
+
+/// The most bytes a client tag holds.
+pub const MAX_CLIENT_TAG: usize = 64;
+
+/// Whether `tag` is a client tag a hub takes: 1 to [`MAX_CLIENT_TAG`] ASCII letters, digits, `-` or `_`.
+pub fn is_client_tag(tag: &str) -> bool {
+    (1..=MAX_CLIENT_TAG).contains(&tag.len())
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `keyPackageCount` and `withdrawKeyPackages`: which of the user's KeyPackages, `{}` for all of them. `client` is a tag
+/// the user's client chose when it published its own ([`PublishRequest::client`]), so each of a user's clients keeps
+/// its own pool: it counts and withdraws those alone and leaves the others'. The tag is opaque to the hub. A hub that
+/// takes it says so in [`Info::key_package_clients`]; one that does not ignores it, and acts on every package of the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyPackageScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 /// A count of what a call took or removed.

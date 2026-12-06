@@ -110,7 +110,8 @@ CREATE TABLE IF NOT EXISTS keypackages (
     username    TEXT NOT NULL,
     kp_bytes    BLOB NOT NULL,
     not_after   INTEGER NOT NULL,
-    last_resort INTEGER NOT NULL DEFAULT 0
+    last_resort INTEGER NOT NULL DEFAULT 0,
+    client      TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_kp_user ON keypackages(username, not_after);
 
@@ -425,6 +426,9 @@ impl SqliteStore {
             "last_resort",
             "INTEGER NOT NULL DEFAULT 0",
         )?;
+        // keypackages gained `client`, the tag of the client a package was published for. Rows written before it are
+        // untagged (''), as every package was then.
+        add_column(&tx, "keypackages", "client", "TEXT NOT NULL DEFAULT ''")?;
         // welcomes gained `room`, the room a Welcome joins. Rows queued before it name none.
         add_column(&tx, "welcomes", "room", "TEXT")?;
         tx.commit()?;
@@ -556,6 +560,20 @@ impl SqliteStore {
         not_after: u64,
         last_resort: bool,
     ) -> anyhow::Result<()> {
+        self.add_client_key_package(username, None, kp_bytes, not_after, last_resort)
+    }
+
+    /// [`Self::add_key_package_marked`] for the client `client` of `username` names: a tag the user's client chose, so it
+    /// can count and withdraw its own packages apart from those of the user's other clients. `None` stores the package
+    /// untagged. The per-user cap counts every client's packages together.
+    pub fn add_client_key_package(
+        &self,
+        username: &str,
+        client: Option<&str>,
+        kp_bytes: &[u8],
+        not_after: u64,
+        last_resort: bool,
+    ) -> anyhow::Result<()> {
         let username = mimi_core::uri::canonical(username);
         let username = username.as_str();
         let tx = self.conn.unchecked_transaction()?;
@@ -566,8 +584,14 @@ impl SqliteStore {
             )?;
         }
         tx.execute(
-            "INSERT INTO keypackages (username, kp_bytes, not_after, last_resort) VALUES (?1, ?2, ?3, ?4)",
-            params![username, kp_bytes, not_after as i64, i64::from(last_resort)],
+            "INSERT INTO keypackages (username, kp_bytes, not_after, last_resort, client) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                username,
+                kp_bytes,
+                not_after as i64,
+                i64::from(last_resort),
+                client.unwrap_or("")
+            ],
         )?;
         // L1: cap the per-user backlog - a user who publishes KeyPackages that are never claimed
         // (or a hostile caller flooding one username) must not grow this table without bound. Evict
@@ -587,11 +611,21 @@ impl SqliteStore {
 
     /// How many unexpired one-time KeyPackages `username` has, and whether it has a last-resort one.
     pub fn key_package_count(&self, username: &str, now_unix: u64) -> anyhow::Result<(u64, bool)> {
+        self.client_key_package_count(username, None, now_unix)
+    }
+
+    /// [`Self::key_package_count`] of the packages published for `client` alone; `None` counts every client's.
+    pub fn client_key_package_count(
+        &self,
+        username: &str,
+        client: Option<&str>,
+        now_unix: u64,
+    ) -> anyhow::Result<(u64, bool)> {
         let username = mimi_core::uri::canonical(username);
         let (one_time, last_resort): (i64, i64) = self.conn.query_row(
             "SELECT COALESCE(SUM(last_resort = 0), 0), COALESCE(SUM(last_resort = 1), 0)
-             FROM keypackages WHERE username = ?1 AND not_after > ?2",
-            params![username.as_str(), now_unix as i64],
+             FROM keypackages WHERE username = ?1 AND not_after > ?2 AND (?3 IS NULL OR client = ?3)",
+            params![username.as_str(), now_unix as i64, client],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         Ok((u64::try_from(one_time).unwrap_or(0), last_resort > 0))
@@ -1427,10 +1461,20 @@ impl SqliteStore {
 
     /// Remove every KeyPackage published for `username`; returns how many went.
     pub fn remove_key_packages(&self, username: &str) -> anyhow::Result<usize> {
+        self.remove_client_key_packages(username, None)
+    }
+
+    /// Remove the packages published for `client` of `username`, leaving those of the user's other clients; `None`
+    /// removes every one of the user's.
+    pub fn remove_client_key_packages(
+        &self,
+        username: &str,
+        client: Option<&str>,
+    ) -> anyhow::Result<usize> {
         let username = mimi_core::uri::canonical(username);
         Ok(self.conn.execute(
-            "DELETE FROM keypackages WHERE username = ?1",
-            params![username],
+            "DELETE FROM keypackages WHERE username = ?1 AND (?2 IS NULL OR client = ?2)",
+            params![username, client],
         )?)
     }
 
@@ -1889,6 +1933,10 @@ impl SqliteStore {
 #[cfg(test)]
 #[path = "store_key_package_tests.rs"]
 mod key_package_tests;
+
+#[cfg(test)]
+#[path = "store_key_package_client_tests.rs"]
+mod key_package_client_tests;
 
 #[cfg(test)]
 mod tests {

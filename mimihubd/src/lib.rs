@@ -579,6 +579,18 @@ impl Provider {
         kp_bytes: &[u8],
         now_unix: u64,
     ) -> anyhow::Result<()> {
+        self.publish_client_key_package(username, None, kp_bytes, now_unix)
+    }
+
+    /// [`Self::publish_key_package`] for the user's client tagged `client`, so that client counts and withdraws its own
+    /// packages apart from the user's other clients' ([`store::Store::add_client_key_package`]).
+    pub fn publish_client_key_package(
+        &self,
+        username: &str,
+        client: Option<&str>,
+        kp_bytes: &[u8],
+        now_unix: u64,
+    ) -> anyhow::Result<()> {
         mimi_gate_keypackage(kp_bytes, self.accepted_suites())?; // K5: a suite outside the policy is refused before storing
         let not_after = now_unix + KEYPACKAGE_TTL_SECS;
         // K4: the follower associates this served KeyPackageRef -> its local client, so an inbound
@@ -599,7 +611,7 @@ impl Provider {
                 .last_resort()
         };
         self.store
-            .add_key_package_marked(&username, kp_bytes, not_after, last_resort)
+            .add_client_key_package(&username, client, kp_bytes, not_after, last_resort)
     }
 
     // ---- K3/K4: KeyPackageRef routing associations ----

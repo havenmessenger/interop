@@ -112,7 +112,8 @@ async fn info_states_the_version_and_the_delivery_mode() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
-        serde_json::json!({"lane_version": 1, "delivery": "inbox", "push": false})
+        serde_json::json!({"lane_version": 1, "delivery": "inbox", "push": false, "key_package_clients": true}),
+        "PLANT-NO-CLIENTS-FLAG: the hub says it keeps a pool per client"
     );
     let events = events_lane("events-info-events");
     write(&events, &[b"1", b"2"]);
@@ -123,7 +124,8 @@ async fn info_states_the_version_and_the_delivery_mode() {
             "lane_version": 1,
             "delivery": "events",
             "push": false,
-            "stream": {"last_seq": 2, "acked_through": 0}
+            "stream": {"last_seq": 2, "acked_through": 0},
+            "key_package_clients": true
         })
     );
     // A hub that pushes says how the push stands; one that has not tried yet has failed nothing.

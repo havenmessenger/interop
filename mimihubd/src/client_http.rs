@@ -17,7 +17,9 @@ use axum::{
 };
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use mimihubd_api::wire::{KeyMaterialLaneAnswer, KeyMaterialLaneRequest};
+use mimihubd_api::wire::{
+    is_client_tag, KeyMaterialLaneAnswer, KeyMaterialLaneRequest, KeyPackageScope,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::client_lane::{ClientLaneAuth, LaneUser};
@@ -209,6 +211,25 @@ fn internal(what: &str, error: anyhow::Error) -> Response {
 #[serde(deny_unknown_fields)]
 struct PublishRequest {
     key_packages: Vec<String>,
+    #[serde(default)]
+    client: Option<String>,
+}
+
+/// The client tag a request names, when it names a well-formed one; `Err` for a malformed one.
+fn client_tag(client: Option<&str>) -> Result<Option<&str>, ()> {
+    match client {
+        None => Ok(None),
+        Some(tag) if is_client_tag(tag) => Ok(Some(tag)),
+        Some(_) => Err(()),
+    }
+}
+
+/// The scope of a count or withdraw: an empty body is every package of the user's, as `{}` is.
+fn key_package_scope(body: &Bytes) -> Option<KeyPackageScope> {
+    if body.is_empty() {
+        return Some(KeyPackageScope::default());
+    }
+    parse::<KeyPackageScope>(body)
 }
 
 #[derive(Serialize)]
@@ -233,8 +254,11 @@ async fn publish(
     else {
         return crate::problem::MALFORMED_REQUEST.response();
     };
+    let Ok(client) = client_tag(request.client.as_deref()) else {
+        return crate::problem::MALFORMED_REQUEST.response();
+    };
     let provider = crate::http::lock(&state.provider);
-    match provider.lane_publish(&user.user, &key_packages, now_unix()) {
+    match provider.lane_publish(&user.user, client, &key_packages, now_unix()) {
         Ok(Ok(count)) => Json(Count { count }).into_response(),
         Ok(Err(PublishRefusal::TooMany)) => crate::problem::MALFORMED_REQUEST.response(),
         Ok(Err(PublishRefusal::NotAccepted(_) | PublishRefusal::NotTheUser(_))) => {
@@ -257,8 +281,16 @@ struct KeyPackageCount {
 async fn key_package_count(
     State(state): State<LaneState>,
     Extension(user): Extension<LaneUser>,
+    body: Bytes,
 ) -> Response {
-    match crate::http::lock(&state.provider).lane_key_package_count(&user.user, now_unix()) {
+    let Some(scope) = key_package_scope(&body) else {
+        return crate::problem::MALFORMED_REQUEST.response();
+    };
+    let Ok(client) = client_tag(scope.client.as_deref()) else {
+        return crate::problem::MALFORMED_REQUEST.response();
+    };
+    match crate::http::lock(&state.provider).lane_key_package_count(&user.user, client, now_unix())
+    {
         Ok((one_time, last_resort)) => Json(KeyPackageCount {
             one_time,
             last_resort,
@@ -268,12 +300,20 @@ async fn key_package_count(
     }
 }
 
-/// Withdraw every KeyPackage of the user's: from now on no one can add them.
+/// Withdraw every KeyPackage of the user's, or of the one client the request names: from now on no one can add the
+/// user with them.
 async fn withdraw(
     State(state): State<LaneState>,
     Extension(user): Extension<LaneUser>,
+    body: Bytes,
 ) -> Response {
-    match crate::http::lock(&state.provider).lane_withdraw(&user.user) {
+    let Some(scope) = key_package_scope(&body) else {
+        return crate::problem::MALFORMED_REQUEST.response();
+    };
+    let Ok(client) = client_tag(scope.client.as_deref()) else {
+        return crate::problem::MALFORMED_REQUEST.response();
+    };
+    match crate::http::lock(&state.provider).lane_withdraw(&user.user, client) {
         Ok(count) => Json(Count { count }).into_response(),
         Err(error) => internal("withdraw", error),
     }

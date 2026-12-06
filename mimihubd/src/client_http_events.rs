@@ -96,6 +96,7 @@ async fn info(State(state): State<LaneState>, body: Bytes) -> Response {
             acked_through: cursor.acked_through,
         }),
         push_status,
+        key_package_clients: true,
     })
     .into_response()
 }

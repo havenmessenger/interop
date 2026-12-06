@@ -53,6 +53,7 @@ impl Provider {
     pub fn lane_publish(
         &self,
         user: &str,
+        client: Option<&str>,
         key_packages: &[Vec<u8>],
         now_unix: u64,
     ) -> anyhow::Result<Result<usize, PublishRefusal>> {
@@ -81,26 +82,32 @@ impl Provider {
             }
         }
         for kp in key_packages {
-            self.publish_key_package(&name, kp, now_unix)?;
+            self.publish_client_key_package(&name, client, kp, now_unix)?;
         }
         Ok(Ok(key_packages.len()))
     }
 
     /// How many unexpired one-time KeyPackages `user` has published, and whether it has a last-resort one: what its
-    /// client reads to know when to publish more.
-    pub fn lane_key_package_count(&self, user: &str, now_unix: u64) -> anyhow::Result<(u64, bool)> {
+    /// client reads to know when to publish more. With `client`, only those published for that client of the user's.
+    pub fn lane_key_package_count(
+        &self,
+        user: &str,
+        client: Option<&str>,
+        now_unix: u64,
+    ) -> anyhow::Result<(u64, bool)> {
         let Some(name) = self.local_name(user) else {
             anyhow::bail!("not a user of this provider");
         };
-        self.store.key_package_count(&name, now_unix)
+        self.store.client_key_package_count(&name, client, now_unix)
     }
 
-    /// Withdraw every KeyPackage published for `user`, so no one can add them from now on.
-    pub fn lane_withdraw(&self, user: &str) -> anyhow::Result<usize> {
+    /// Withdraw every KeyPackage published for `user`, so no one can add them from now on; with `client`, only those
+    /// published for that client of the user's, leaving the others'.
+    pub fn lane_withdraw(&self, user: &str, client: Option<&str>) -> anyhow::Result<usize> {
         let Some(name) = self.local_name(user) else {
             anyhow::bail!("not a user of this provider");
         };
-        self.store.remove_key_packages(&name)
+        self.store.remove_client_key_packages(&name, client)
     }
 
     /// The names `user`'s queued items may be stored under: local fan-out queues under the member's URI, delivery
