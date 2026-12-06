@@ -59,6 +59,27 @@ fn the_neutral_profile_refuses_external_commits_and_is_valid() {
     assert!(neutral.room_policy.role(neutral.creator_role).is_some());
 }
 
+/// Under the neutral profile every participant, admin or member, may add a further client of its own user
+/// (room-policy-04 §8.1.1 canAddOwnClient); `canAddParticipant` stays the admins'. Banned holds nothing.
+#[test]
+fn the_neutral_profile_lets_every_participant_add_its_own_clients() {
+    let neutral = LaneRoomProfile::neutral().room_policy;
+    for role in [ROLE_ADMIN, ROLE_MEMBER] {
+        assert!(
+            neutral
+                .role(role)
+                .is_some_and(|role| role.has(mimi_core::room_policy::Capability::AddOwnClient)),
+            "PLANT-NEUTRAL-OWN-CLIENT: role {role} may not add its own clients"
+        );
+    }
+    assert!(!neutral
+        .role(ROLE_MEMBER)
+        .is_some_and(|role| role.has(mimi_core::room_policy::Capability::AddParticipant)));
+    assert!(neutral
+        .role(1)
+        .is_some_and(|role| role.capabilities.is_empty()));
+}
+
 /// A creator role that is not a participant, banned or undefined, an unknown key, or a room policy that is not valid is
 /// refused, so the hub does not start on it.
 #[test]

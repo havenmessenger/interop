@@ -6,6 +6,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`: the neutral lane profile gives `canAddOwnClient` to its admin and member roles, so in a room the client
+  lane creates a participant may add a further client of its own user by Add (room-policy-04 §8.1.1). External Commits
+  stay refused there. A room created before keeps its roles. DIVERGENCES DIV-25: the hub does not yet check who adds a
+  further client of a listed user outside an external Commit.
 - `mimihubd`, `mimihubd-api`: a user's KeyPackages are kept per client on the client lane. `publishKeyPackages` takes
   an optional `client` tag, and `keyPackageCount` and `withdrawKeyPackages` take `{"client": …}` to count or withdraw
   that client's alone; without one they act on every package of the user, as before. `info` says

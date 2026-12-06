@@ -17,13 +17,13 @@
 //! [[room_policy.roles]]
 //! role_index = 2
 //! role_name = "admin"
-//! capabilities = ["SendMessage", "AddParticipant", "RemoveParticipant", "RemoveSelf", "ChangeRole", "Ban"]
+//! capabilities = ["SendMessage", "AddParticipant", "AddOwnClient", "RemoveParticipant", "RemoveSelf", "ChangeRole", "Ban"]
 //! authorized_role_changes = [{ from_role_index = 0, target_role_indexes = [2, 3] }]
 //!
 //! [[room_policy.roles]]
 //! role_index = 3
 //! role_name = "member"
-//! capabilities = ["SendMessage", "RemoveSelf"]
+//! capabilities = ["SendMessage", "AddOwnClient", "RemoveSelf"]
 //! # Leaving is a change of one's own role to 0: RemoveSelf alone does not let a member leave.
 //! authorized_role_changes = [{ from_role_index = 3, target_role_indexes = [0] }]
 //! ```
@@ -60,8 +60,8 @@ pub struct LaneRoomProfile {
 }
 
 impl LaneRoomProfile {
-    /// The profile with no file: admins add, remove, ban and change roles; members send and may leave; the creator is
-    /// an admin; external Commits are refused.
+    /// The profile with no file: admins add, remove, ban and change roles; members send and may leave; every
+    /// participant may add its own further clients; the creator is an admin; external Commits are refused.
     pub fn neutral() -> Self {
         Self {
             creator_role: ROLE_ADMIN,
@@ -152,6 +152,7 @@ fn neutral_room_policy() -> RoomPolicy {
                 capabilities: vec![
                     Capability::SendMessage,
                     Capability::AddParticipant,
+                    Capability::AddOwnClient,
                     Capability::RemoveParticipant,
                     Capability::RemoveSelf,
                     Capability::ChangeRole,
@@ -172,11 +173,17 @@ fn neutral_room_policy() -> RoomPolicy {
                     },
                 ],
             },
-            // A member may leave: RemoveSelf, and its own role's change to 0 (room-policy-04 §8.1.2).
+            // A member may leave: RemoveSelf, and its own role's change to 0 (room-policy-04 §8.1.2). It may add a
+            // client of its own user by an Add once one of its clients is in the group (§8.1.1 canAddOwnClient); by an
+            // external Commit only where the room allows those, which this profile does not.
             Role {
                 role_index: ROLE_MEMBER,
                 role_name: "member".into(),
-                capabilities: vec![Capability::SendMessage, Capability::RemoveSelf],
+                capabilities: vec![
+                    Capability::SendMessage,
+                    Capability::AddOwnClient,
+                    Capability::RemoveSelf,
+                ],
                 authorized_role_changes: vec![SingleSourceRoleChangeTargets {
                     from_role_index: ROLE_MEMBER,
                     target_role_indexes: vec![0],
