@@ -3,7 +3,8 @@
 //! answers one JSON line on stdout, so a walk written in any language drives it as a child process.
 //!
 //! ```text
-//! {"op":"create","room":"<room URI>","creator":"<user URI>","creator_role":2,"components":[{"id":1,"data":"<b64>"}]}
+//! {"op":"create","room":"<room URI>","creator":"<user URI>","creator_role":2,"components":[{"id":1,"data":"<b64>"}],
+//!  "group_id":"<b64>"}   -> {"ok":true,"group_id":"<b64>"}: the room URI's bytes unless the request gives an id
 //! {"op":"add","by":"<user URI>","joiner":"<user URI>","role":3}   -> {"ok":true,"bytes":"<UpdateRequest, b64>",
 //!                                                                     "commit":"<the Commit alone, b64>"}
 //! {"op":"accepted","by":"<user URI>"}   the hub took by's pending Commit: merge it, and let its joiner join
@@ -283,17 +284,25 @@ impl Lab {
                 .map_err(|e| format!("{e:?}"))?,
             )
             .build();
+        // The group's id is the creator's choice; a provider may make it anything (opaque bytes, say), so a walk can
+        // give one in place of the room URI's bytes.
+        let group_id = match request.get("group_id") {
+            Some(id) => STANDARD
+                .decode(id.as_str().ok_or("group_id")?)
+                .map_err(|e| e.to_string())?,
+            None => room.as_bytes().to_vec(),
+        };
         let member = self.member(&creator)?;
         let group = MlsGroup::new_with_group_id(
             &member.provider,
             &member.signer,
             &config,
-            GroupId::from_slice(room.as_bytes()),
+            GroupId::from_slice(&group_id),
             member.credential.clone(),
         )
         .map_err(|e| format!("{e:?}"))?;
         member.group = Some(group);
-        Ok(json!({"ok": true}))
+        Ok(json!({"ok": true, "group_id": STANDARD.encode(&group_id)}))
     }
 
     fn add(&mut self, request: &Value) -> Result<Value, String> {
