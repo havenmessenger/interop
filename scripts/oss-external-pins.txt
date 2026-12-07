@@ -15,3 +15,7 @@ ba267737b9511e538a77a41f4480fbed28ff4e83
 
 # MarkAtwood/mimid commit mimihubd takes mls-didwebvh (the did_webvh credential) from.
 7089317472af8ac5c1da05e36dd8f071e6c32256
+
+# havenmessenger/mimid commit the workspace [patch] takes mls-didwebvh from: the commit above with only its serde_json
+# pin moved.
+829e89fcd0bb31928fdb6359b1a31f44acc34ec5

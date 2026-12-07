@@ -104,6 +104,12 @@ too_long_first_doc_paragraph = "allow"
 [patch."https://github.com/MarkAtwood/crate-jmap"]
 jmap-did-types = "=0.6.2"
 
+# mls-didwebvh is taken from a fork of its repository: the revision mimihubd names, with only its exact serde_json pin
+# moved to =1.0.157 for the RUSTSEC-2026-0649 and RUSTSEC-2026-0650 advisories. scripts/check_manifest_purity.py
+# accepts this one fork revision and no other.
+[patch."https://github.com/MarkAtwood/mimid"]
+mls-didwebvh = { git = "https://github.com/havenmessenger/mimid", rev = "829e89fcd0bb31928fdb6359b1a31f44acc34ec5" }
+
 # Regenerates tests/vectors/protocol07-vectors.json; the replay test in tests/protocol07_vectors_replay.rs reads the
 # committed file and does not need this.
 [[example]]

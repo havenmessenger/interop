@@ -6,6 +6,9 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`: `serde_json` is 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650). `mls-didwebvh` pins it exactly, so the
+  workspace takes `mls-didwebvh` from a fork at one revision, the upstream revision with only that pin moved; the
+  manifest-purity guard accepts that revision and no other, and has a self-test.
 - `mimihubd`: the client lane's `submitMessage` answers `{accepted_timestamp}`, the room's hub's acceptance time in
   milliseconds (protocol-07 §5.4), where it answered `{}`; for a room on another hub, that hub's time. It is the time
   the copy each other provider gets carries, and the wire `submitMessage` answers the same value rather than a second
