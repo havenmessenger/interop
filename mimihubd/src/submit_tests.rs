@@ -29,9 +29,11 @@ fn a_room_takes_more_messages_than_a_queue_holds_while_its_members_read_them() {
     let count = u64::try_from(crate::store::MAX_QUEUE_MESSAGES).unwrap() + 44;
     for n in 0..count {
         let body = sender.message(format!("m{n}").as_bytes());
-        assert_eq!(
-            p.accept_application_message(ROOM, ALICE, &body, 10 + n),
-            Acceptance::Accepted,
+        assert!(
+            matches!(
+                p.accept_application_message(ROOM, ALICE, &body, 10 + n),
+                Acceptance::Accepted { .. }
+            ),
             "PLANT-ROOM-QUEUE: message {n} of {count} was refused"
         );
         assert_eq!(p.fetch_message(DAVE).unwrap(), Some(body));
@@ -56,7 +58,7 @@ fn an_empty_or_oversize_message_is_refused_and_reaches_no_one() {
         Acceptance::Refused
     );
     assert!(p.fetch_message(DAVE).unwrap().is_none());
-    assert_eq!(
+    assert!(matches!(
         p.accept_application_message(
             ROOM,
             ALICE,
@@ -64,8 +66,8 @@ fn an_empty_or_oversize_message_is_refused_and_reaches_no_one() {
                 .message(&vec![7u8; crate::store::MAX_ITEM_BYTES - 1024]),
             12
         ),
-        Acceptance::Accepted
-    );
+        Acceptance::Accepted { .. }
+    ));
 }
 
 /// A sender who is not a participant is refused before anything is queued.
@@ -151,10 +153,10 @@ fn application(
 fn a_tracked_room_takes_only_messages_framed_for_its_group() {
     let (p, mut group, alice) = tracked_room();
     let fits = application(&mut group, &alice, b"hello");
-    assert_eq!(
+    assert!(matches!(
         p.accept_application_message(ROOM, PEER_ALICE, &fits, 10),
-        Acceptance::Accepted
-    );
+        Acceptance::Accepted { .. }
+    ));
     assert_eq!(
         fanned_out(&p),
         1,
@@ -191,15 +193,15 @@ fn a_tracked_room_takes_only_messages_framed_for_its_group() {
 #[test]
 fn an_untracked_room_is_not_framing_checked() {
     let p = room_of(&[ALICE, DAVE]);
-    assert_eq!(
+    assert!(matches!(
         p.accept_application_message(
             ROOM,
             ALICE,
             &crate::mls_fixtures::Sender::new().message(b"opaque"),
             10
         ),
-        Acceptance::Accepted
-    );
+        Acceptance::Accepted { .. }
+    ));
 }
 
 /// Only a PrivateMessage carrying application content is an application message (RFC 9420 §6): a PublicMessage with
@@ -239,10 +241,10 @@ fn only_a_private_message_carrying_application_content_is_taken() {
         "nothing reached Dave"
     );
     let private = crate::mls_fixtures::Sender::new().message(b"hello");
-    assert_eq!(
+    assert!(matches!(
         p.accept_application_message(ROOM, ALICE, &private, 13),
-        Acceptance::Accepted
-    );
+        Acceptance::Accepted { .. }
+    ));
 }
 
 /// How many fan-outs wait in the outbox for other providers.

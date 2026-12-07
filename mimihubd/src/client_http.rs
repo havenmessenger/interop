@@ -504,11 +504,17 @@ struct SubmitRequest {
     message: String,
 }
 
+/// `submitMessage`'s answer when the room's hub accepted the message: the hub's acceptance time, in milliseconds from
+/// the UNIX epoch (protocol §5.4's `accepted_timestamp`), the time the copies it fanned out to the room's other members
+/// carry.
 #[derive(Serialize)]
-struct Empty {}
+struct Submitted {
+    accepted_timestamp: u64,
+}
 
 /// Send an application message into a room as the user. In a room hosted here the user must be an active participant
-/// whose role may send; a room on another hub has it sent there (`client_lane_relay.rs`).
+/// whose role may send; a room on another hub has it sent there (`client_lane_relay.rs`), and the answer is that hub's
+/// acceptance time.
 async fn submit_message(
     State(state): State<LaneState>,
     Extension(user): Extension<LaneUser>,
@@ -529,7 +535,9 @@ async fn submit_message(
         &message,
         now_unix(),
     ) {
-        crate::submit::Acceptance::Accepted => Json(Empty {}).into_response(),
+        crate::submit::Acceptance::Accepted { accepted_timestamp } => {
+            Json(Submitted { accepted_timestamp }).into_response()
+        }
         crate::submit::Acceptance::Refused => crate::problem::NOT_PERMITTED.response(),
         crate::submit::Acceptance::WrongGroup => crate::problem::GROUP_MISMATCH.response(),
         crate::submit::Acceptance::NotApplication => {
@@ -660,7 +668,9 @@ async fn relay_submit(
             .await;
     match answer {
         Ok((200, bytes)) => match SubmitMessageResponse::decode(&bytes) {
-            Ok(SubmitMessageResponse::Accepted { .. }) => Json(Empty {}).into_response(),
+            Ok(SubmitMessageResponse::Accepted {
+                accepted_timestamp, ..
+            }) => Json(Submitted { accepted_timestamp }).into_response(),
             Ok(_) => crate::problem::NOT_PERMITTED.response(),
             Err(_) => crate::problem::UPSTREAM_FAILED.response(),
         },

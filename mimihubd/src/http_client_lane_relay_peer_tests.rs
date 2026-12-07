@@ -68,7 +68,7 @@ async fn lane_and_peer(test: &str) -> (Lane, Arc<Mutex<Vec<Seen>>>) {
                 "200 OK",
                 "",
                 &SubmitMessageResponse::Accepted {
-                    accepted_timestamp: 1,
+                    accepted_timestamp: PEER_ACCEPTED_AT,
                     frank: None,
                 }
                 .encode(),
@@ -120,8 +120,11 @@ fn posted<'a>(seen: &'a [Seen], route: &str) -> Vec<&'a Seen> {
         .collect()
 }
 
+/// The time the peer's hub answers a message accepted into a room it hosts.
+const PEER_ACCEPTED_AT: u64 = 1_767_225_600_123;
+
 /// A message into a room on the peer is posted to the peer's submitMessage for that room, as a SubmitMessageRequest
-/// naming the lane user as its sender, and the peer's acceptance is the lane's answer.
+/// naming the lane user as its sender, and the peer's acceptance, with its acceptance time, is the lane's answer.
 #[tokio::test]
 async fn a_message_for_a_room_on_another_hub_is_posted_there_as_the_user() {
     let (l, seen) = lane_and_peer("relay-peer-submit").await;
@@ -130,6 +133,11 @@ async fn a_message_for_a_room_on_another_hub_is_posted_there_as_the_user() {
         serde_json::json!({ "room": ROOM, "message": STANDARD.encode(&message) }).to_string();
     let (status, answer) = call(&l.router, signed(&l.key, "submitMessage", ALICE, &body)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer["accepted_timestamp"].as_u64(),
+        Some(PEER_ACCEPTED_AT),
+        "PLANT-LANE-RELAY-ACCEPTED-AT: the room's hub's acceptance time is not the lane's answer"
+    );
     let seen = seen.lock().unwrap();
     let posts = posted(&seen, "submitMessage");
     assert_eq!(posts.len(), 1, "one post to the room's hub");

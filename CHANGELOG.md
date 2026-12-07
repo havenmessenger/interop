@@ -6,6 +6,11 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`: the client lane's `submitMessage` answers `{accepted_timestamp}`, the room's hub's acceptance time in
+  milliseconds (protocol-07 §5.4), where it answered `{}`; for a room on another hub, that hub's time. It is the time
+  the copy each other provider gets carries, and the wire `submitMessage` answers the same value rather than a second
+  clock read. A hub sends no copy of a message back to its sender, so a client that keeps its own messages does so
+  from this answer, placed at the hub's time.
 - `mimihubd`: the tree option a Welcome came with is kept in its own nullable column, `ratchet_tree_option`, on the
   `welcomes` and `events` tables (added on open to a store made before it), and a Welcome's `bytes` are the Welcome
   alone. A release before the column reads and writes a migrated store as before and serves a joinable Welcome.

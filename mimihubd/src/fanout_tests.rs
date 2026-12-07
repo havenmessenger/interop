@@ -99,6 +99,31 @@ fn an_application_message_reaches_everyone_but_its_sender() {
     assert!(p.fetch_message(ALICE).unwrap().is_none());
 }
 
+/// An accepted message is answered with the hub time the copy each provider gets carries, a time between the submit's
+/// start and end. Revert check: answer with a clock read of its own, and the answer is not the copies' time.
+#[test]
+fn an_accepted_message_is_answered_with_the_time_its_fanned_copies_carry() {
+    let p = hub_with(&[ALICE, BOB, CAROL]);
+    let message = crate::mls_fixtures::Sender::new().message(b"hello");
+    let before = crate::outbox::now_ms();
+    let crate::submit::Acceptance::Accepted { accepted_timestamp } =
+        p.accept_application_message(ROOM, ALICE, &message, 10)
+    else {
+        panic!("the message is accepted");
+    };
+    let after = crate::outbox::now_ms();
+    let stamps: Vec<u64> = queued(&p)
+        .iter()
+        .map(|(_, fanout)| fanout.timestamp)
+        .collect();
+    assert_eq!(stamps.len(), 2, "one copy for each other provider");
+    assert!(
+        stamps.iter().all(|stamp| *stamp == accepted_timestamp),
+        "PLANT-ACCEPTED-AT: answered {accepted_timestamp}, the copies carry {stamps:?}"
+    );
+    assert!((before..=after).contains(&accepted_timestamp));
+}
+
 /// A Commit adding Bob, and its Welcome as a bundle carries it (bare), with Bob's KeyPackage as the joiner's.
 fn commit_adding_bob() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let alice = Member::new(ALICE);

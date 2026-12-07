@@ -85,8 +85,9 @@ async fn the_deployments_profile_decides_the_room() {
     );
 }
 
-/// A participant's message reaches the room's other local member, and not its sender; a user who is not a participant
-/// is refused and nothing is queued. Revert check: skip the sender's authorization, and Dave's message reaches Bob.
+/// A participant's message reaches the room's other local member, and not its sender, and the answer carries the hub's
+/// acceptance time in milliseconds; a user who is not a participant is refused and nothing is queued. Revert check:
+/// skip the sender's authorization, and Dave's message reaches Bob.
 #[tokio::test]
 async fn a_participant_sends_and_a_non_participant_is_refused() {
     let l = lane("submit");
@@ -104,12 +105,19 @@ async fn a_participant_sends_and_a_non_participant_is_refused() {
             STANDARD.encode(message)
         )
     };
+    let before = crate::outbox::now_ms();
     let (status, body) = call(
         &l.router,
         signed(&l.key, "submitMessage", ALICE, &send(&one)),
     )
     .await;
+    let after = crate::outbox::now_ms();
     assert_eq!(status, StatusCode::OK, "{body}");
+    let accepted = body["accepted_timestamp"].as_u64();
+    assert!(
+        accepted.is_some_and(|at| (before..=after).contains(&at)),
+        "PLANT-LANE-ACCEPTED-AT: the answer {body} does not carry the hub's acceptance time"
+    );
     let (status, _) = call(
         &l.router,
         signed(&l.key, "submitMessage", DAVE, &send(&two)),

@@ -11,8 +11,10 @@ use crate::Provider;
 /// What became of a submitted application message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Acceptance {
-    /// Fanned out to every other local member and every other provider with a participant.
-    Accepted,
+    /// Fanned out to every other local member and every other provider with a participant, at `accepted_timestamp`: the
+    /// hub time, in milliseconds from the UNIX epoch, the fanned copy to each provider carries (protocol §5.4's
+    /// `accepted_timestamp`).
+    Accepted { accepted_timestamp: u64 },
     /// Not taken: the sender may not send here, or the message is empty or larger than one queued item. Nothing is
     /// queued.
     Refused,
@@ -71,10 +73,11 @@ impl Provider {
             }
         }
         let fanout = self.fan_out_application(room_uri, sender, message, now_unix);
-        let outcome = if fanout.is_ok() {
-            Acceptance::Accepted
-        } else {
-            Acceptance::Failed
+        let outcome = match &fanout {
+            Ok(report) => Acceptance::Accepted {
+                accepted_timestamp: report.timestamp,
+            },
+            Err(_) => Acceptance::Failed,
         };
         crate::log_fanout("application message", room_uri, fanout);
         outcome

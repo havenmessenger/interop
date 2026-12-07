@@ -27,13 +27,15 @@ use tokio::sync::Notify;
 use crate::store::{ParticipantRow, QueueRefused};
 use crate::Provider;
 
-/// What one fan-out queued: the providers it went to, the local members it was queued for, and the local members whose
-/// queue refused it (full, or the item out of bounds), who were skipped so the others still got it.
+/// What one fan-out queued: the providers it went to, the local members it was queued for, the local members whose
+/// queue refused it (full, or the item out of bounds), who were skipped so the others still got it, and the hub time,
+/// in milliseconds from the UNIX epoch, its `FanoutMessage` to the providers carries.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct FanoutReport {
     pub providers: Vec<String>,
     pub local: usize,
     pub skipped: Vec<String>,
+    pub timestamp: u64,
 }
 
 impl Provider {
@@ -134,6 +136,7 @@ impl Provider {
             providers: providers.into_iter().collect(),
             local: queued,
             skipped,
+            timestamp,
         };
         if let Some((bare_welcome, ratchet_tree_option)) = welcome {
             self.fan_out_welcome(
@@ -225,7 +228,8 @@ impl Provider {
     ) -> anyhow::Result<FanoutReport> {
         let rows = self.store.list_participant_rows(room_uri)?;
         let (providers, local) = self.split_rows(&rows);
-        let fanout = FanoutMessage::proposal(crate::outbox::now_ms(), proposal, more_proposals)?;
+        let timestamp = crate::outbox::now_ms();
+        let fanout = FanoutMessage::proposal(timestamp, proposal, more_proposals)?;
         self.enqueue_fanout(room_uri, &providers, &fanout)?;
         let messages: Vec<&[u8]> = std::iter::once(proposal)
             .chain(more_proposals.iter().map(Vec::as_slice))
@@ -235,6 +239,7 @@ impl Provider {
             providers: providers.into_iter().collect(),
             local: queued,
             skipped,
+            timestamp,
         })
     }
 
@@ -255,13 +260,15 @@ impl Provider {
             .filter(|row| row.member_uri != sender)
             .collect();
         let (providers, local) = self.split_rows(&rows);
-        let fanout = FanoutMessage::application(crate::outbox::now_ms(), message);
+        let timestamp = crate::outbox::now_ms();
+        let fanout = FanoutMessage::application(timestamp, message);
         self.enqueue_fanout(room_uri, &providers, &fanout)?;
         let (queued, skipped) = self.queue_for_members(&local, room_uri, &[message], now_unix)?;
         Ok(FanoutReport {
             providers: providers.into_iter().collect(),
             local: queued,
             skipped,
+            timestamp,
         })
     }
 }
