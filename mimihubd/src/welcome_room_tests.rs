@@ -25,7 +25,7 @@ fn welcomes(store: &SqliteStore, user: &str) -> Vec<Option<String>> {
 fn a_welcome_keeps_its_room_and_a_message_has_none() {
     let store = SqliteStore::in_memory().unwrap();
     store
-        .enqueue_room_welcome("bob", Some("MIMI://HUB.example/r/room"), b"w1", 1)
+        .enqueue_room_welcome("bob", Some("MIMI://HUB.example/r/room"), b"w1", None, 1)
         .unwrap();
     store.enqueue_welcome("bob", b"w2", 1).unwrap();
     store.enqueue_message("bob", b"m", 1).unwrap();

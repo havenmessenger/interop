@@ -79,32 +79,27 @@ async fn the_compatibility_fetch_hands_out_the_welcome_alone() {
     assert_eq!(p.take_local_welcome("bob").unwrap(), Some(welcome));
 }
 
-/// On the event stream a Welcome event carries the Welcome as its bytes and the tree beside it; a message event, and a
-/// Welcome queued alone, carry none.
+/// On the event stream a Welcome event carries the Welcome as its bytes and the tree beside it; a Welcome queued alone
+/// carries none.
 #[test]
 fn a_welcome_event_carries_its_tree_beside_it() {
     let welcome = welcome_adding(&real_keypackage_for(BOB.as_bytes()));
-    let row = |kind: EventKind, bytes: Vec<u8>| EventRow {
+    let row = |tree: Option<Vec<u8>>| EventRow {
         seq: 1,
-        kind,
+        kind: EventKind::Welcome,
         user: BOB.into(),
         room: Some(ROOM.into()),
-        bytes: Some(bytes),
+        bytes: Some(welcome.clone()),
+        ratchet_tree_option: tree,
         consent: None,
         received_at: 1,
     };
-    let event = Event::from(row(
-        EventKind::Welcome,
-        [welcome.clone(), tree_option()].concat(),
-    ));
+    let event = Event::from(row(Some(tree_option())));
     assert_eq!(event.bytes, Some(STANDARD.encode(&welcome)));
     assert_eq!(
         event.ratchet_tree_option,
         Some(STANDARD.encode(tree_option())),
         "PLANT-EVENT-WELCOME-TREE"
     );
-    let alone = Event::from(row(EventKind::Welcome, welcome.clone()));
-    assert_eq!(alone.ratchet_tree_option, None);
-    let message = Event::from(row(EventKind::Message, [welcome, tree_option()].concat()));
-    assert_eq!(message.ratchet_tree_option, None, "a message is not split");
+    assert_eq!(Event::from(row(None)).ratchet_tree_option, None);
 }

@@ -32,7 +32,7 @@ fn seqs(store: &SqliteStore, after: i64) -> Vec<(i64, EventKind, String)> {
 fn every_kind_and_user_shares_one_gap_free_sequence() {
     let store = stream();
     store
-        .enqueue_room_welcome(ALICE, Some(ROOM), b"w1", 1)
+        .enqueue_room_welcome(ALICE, Some(ROOM), b"w1", None, 1)
         .unwrap();
     store
         .enqueue_messages(BOB, Some(ROOM), &[b"m1", b"m2"], 2)
@@ -40,7 +40,7 @@ fn every_kind_and_user_shares_one_gap_free_sequence() {
     store.set_consent(BOB, ALICE, "", "requested", 3).unwrap();
     // A Welcome found by KeyPackageRef is queued under the stored name; the stream names the user's URI.
     store
-        .enqueue_room_welcome("bob", Some(ROOM), b"w2", 4)
+        .enqueue_room_welcome("bob", Some(ROOM), b"w2", None, 4)
         .unwrap();
     assert_eq!(
         seqs(&store, 0),
@@ -181,7 +181,7 @@ fn a_page_keeps_to_its_bounds() {
 fn inbox_delivery_writes_no_events() {
     let store = SqliteStore::in_memory().unwrap();
     store
-        .enqueue_room_welcome(ALICE, Some(ROOM), b"w", 0)
+        .enqueue_room_welcome(ALICE, Some(ROOM), b"w", None, 0)
         .unwrap();
     store
         .enqueue_messages(ALICE, Some(ROOM), &[b"m"], 0)
@@ -240,14 +240,14 @@ fn the_cursor_survives_a_reopen() {
 #[test]
 fn the_hub_writes_no_unrecognised_event() {
     let store = stream();
-    let refused = store.append_events(EventKind::Unrecognised, ALICE, None, &[b"x"], 1);
+    let refused = store.append_events(EventKind::Unrecognised, ALICE, None, &[b"x"], None, 1);
     assert!(
         refused.is_err_and(|e| e.to_string().contains("kind it does not know")),
         "PLANT-EVENTKIND-HUB-REFUSES"
     );
     assert!(seqs(&store, 0).is_empty());
     store
-        .append_events(EventKind::Message, ALICE, None, &[b"m"], 1)
+        .append_events(EventKind::Message, ALICE, None, &[b"m"], None, 1)
         .unwrap();
     assert_eq!(
         seqs(&store, 0),

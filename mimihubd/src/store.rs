@@ -317,6 +317,8 @@ pub struct QueuedItem {
     /// For a Welcome, the room it joins when the hub knew it as it queued it (a room it hosts, or the room a hub's
     /// notify named); a Welcome alone does not say. None for a message.
     pub room: Option<String>,
+    /// For a Welcome, the `RatchetTreeOption` it came with (`queued_welcome.rs`). None for a message.
+    pub ratchet_tree_option: Option<Vec<u8>>,
 }
 
 pub const MAX_QUEUE_WELCOMES: i64 = 32; // pending welcomes per recipient
@@ -431,6 +433,10 @@ impl SqliteStore {
         add_column(&tx, "keypackages", "client", "TEXT NOT NULL DEFAULT ''")?;
         // welcomes gained `room`, the room a Welcome joins. Rows queued before it name none.
         add_column(&tx, "welcomes", "room", "TEXT")?;
+        // welcomes and events gained `ratchet_tree_option`, the tree option a Welcome came with, beside its bytes so a
+        // binary that does not read it still serves the Welcome alone. Rows queued before it have none.
+        add_column(&tx, "welcomes", "ratchet_tree_option", "BLOB")?;
+        add_column(&tx, "events", "ratchet_tree_option", "BLOB")?;
         tx.commit()?;
         let report = crate::store_canonical::canonicalize_stored_uris(&conn)?;
         if report.rewritten > 0 || !report.left.is_empty() {
@@ -1304,12 +1310,13 @@ impl SqliteStore {
         cap: i64,
         now_unix: u64,
     ) -> anyhow::Result<()> {
-        self.enqueue_all(table, recipient, &[bytes], cap, now_unix, None)
+        self.enqueue_all(table, recipient, &[bytes], cap, now_unix, None, None)
     }
 
     /// Queue `items` for `recipient`, all or none: when the queue has no room for every one of them, or one is out of
     /// bounds, nothing is queued and the refusal is a [`QueueRefused`]. Any other error is the store's own. `room` is
     /// written only to the welcomes table, the one that has the column.
+    #[allow(clippy::too_many_arguments)]
     fn enqueue_all(
         &self,
         table: &str,
@@ -1318,6 +1325,7 @@ impl SqliteStore {
         cap: i64,
         now_unix: u64,
         room: Option<&str>,
+        ratchet_tree_option: Option<&[u8]>,
     ) -> anyhow::Result<()> {
         if self.events.is_some() {
             let kind = if table == "welcomes" {
@@ -1328,7 +1336,7 @@ impl SqliteStore {
             let Some(user) = self.event_user(recipient) else {
                 return Err(QueueRefused("recipient is not a user of this provider".into()).into());
             };
-            return self.append_events(kind, &user, room, items, now_unix);
+            return self.append_events(kind, &user, room, items, ratchet_tree_option, now_unix);
         }
         // Only the welcomes table keeps a room; a message's room reaches only the event stream.
         let room = if table == "welcomes" { room } else { None };
@@ -1356,18 +1364,18 @@ impl SqliteStore {
             return Err(QueueRefused(format!("queue full for recipient (cap {cap})")).into());
         }
         for bytes in items {
-            match room {
-                Some(room) => tx.execute(
-                    &format!(
-                        "INSERT INTO {table} (recipient, bytes, ts, room) VALUES (?1, ?2, ?3, ?4)"
-                    ),
-                    params![recipient, bytes, now_unix as i64, room],
-                )?,
-                None => tx.execute(
+            if table == "welcomes" {
+                tx.execute(
+                    "INSERT INTO welcomes (recipient, bytes, ts, room, ratchet_tree_option) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![recipient, bytes, now_unix as i64, room, ratchet_tree_option],
+                )?;
+            } else {
+                tx.execute(
                     &format!("INSERT INTO {table} (recipient, bytes, ts) VALUES (?1, ?2, ?3)"),
                     params![recipient, bytes, now_unix as i64],
-                )?,
-            };
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -1407,13 +1415,13 @@ impl SqliteStore {
             .map(|r| mimi_core::uri::canonical(r))
             .collect();
         let mut out = Vec::new();
-        // Only the welcomes table has a room.
-        let room = match kind {
-            QueueKind::Welcomes => "room",
-            QueueKind::Messages => "NULL",
+        // Only the welcomes table has a room and a tree option.
+        let (room, tree) = match kind {
+            QueueKind::Welcomes => ("room", "ratchet_tree_option"),
+            QueueKind::Messages => ("NULL", "NULL"),
         };
         let mut statement = self.conn.prepare(&format!(
-            "SELECT id, bytes, ts, {room} FROM {table} WHERE recipient IN (?1, ?2) AND id > ?3 ORDER BY id LIMIT ?4"
+            "SELECT id, bytes, ts, {room}, {tree} FROM {table} WHERE recipient IN (?1, ?2) AND id > ?3 ORDER BY id LIMIT ?4"
         ))?;
         let first = names.first().map(String::as_str).unwrap_or("");
         let second = names.get(1).map(String::as_str).unwrap_or(first);
@@ -1430,6 +1438,7 @@ impl SqliteStore {
                     bytes: r.get(1)?,
                     received_at: r.get(2)?,
                     room: r.get(3)?,
+                    ratchet_tree_option: r.get(4)?,
                 })
             },
         )?;
@@ -1484,7 +1493,7 @@ impl SqliteStore {
         bytes: &[u8],
         now_unix: u64,
     ) -> anyhow::Result<()> {
-        self.enqueue_room_welcome(recipient, None, bytes, now_unix)
+        self.enqueue_room_welcome(recipient, None, bytes, None, now_unix)
     }
 
     /// Queue a Welcome for `recipient`, naming the room it joins when the caller knows it: the room this hub fanned it
@@ -1495,6 +1504,7 @@ impl SqliteStore {
         recipient: &str,
         room: Option<&str>,
         bytes: &[u8],
+        ratchet_tree_option: Option<&[u8]>,
         now_unix: u64,
     ) -> anyhow::Result<()> {
         let room = room.map(mimi_core::uri::canonical);
@@ -1505,6 +1515,7 @@ impl SqliteStore {
             MAX_QUEUE_WELCOMES,
             now_unix,
             room.as_deref(),
+            ratchet_tree_option,
         )
     }
     pub fn fetch_welcome(&self, recipient: &str) -> anyhow::Result<Option<Vec<u8>>> {
@@ -1535,6 +1546,7 @@ impl SqliteStore {
             MAX_QUEUE_MESSAGES,
             now_unix,
             room.as_deref(),
+            None,
         )
     }
 
@@ -2394,3 +2406,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[cfg(test)]
+#[path = "store_welcome_tree_tests.rs"]
+mod welcome_tree_tests;

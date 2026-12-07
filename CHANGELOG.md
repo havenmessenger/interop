@@ -6,6 +6,9 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`: the tree option a Welcome came with is kept in its own nullable column, `ratchet_tree_option`, on the
+  `welcomes` and `events` tables (added on open to a store made before it), and a Welcome's `bytes` are the Welcome
+  alone. A release before the column reads and writes a migrated store as before and serves a joinable Welcome.
 - `mimihubd`, `mimihubd-api`: a Welcome reaches the lane client with the `RatchetTreeOption` that came beside it. A
   Welcome another hub fanned out with its tree beside it (protocol-07 §5.5) was queued without the tree, so a client
   could not join a room whose Welcome leaves the tree out of its GroupInfo. The inbox item and the event (`Event`)

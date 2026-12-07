@@ -84,6 +84,8 @@ pub struct EventRow {
     pub user: String,
     pub room: Option<String>,
     pub bytes: Option<Vec<u8>>,
+    /// For a Welcome, the `RatchetTreeOption` it came with.
+    pub ratchet_tree_option: Option<Vec<u8>>,
     pub consent: Option<ConsentChange>,
     pub received_at: i64,
 }
@@ -127,6 +129,7 @@ impl SqliteStore {
         user: &str,
         room: Option<&str>,
         items: &[&[u8]],
+        ratchet_tree_option: Option<&[u8]>,
         now_unix: u64,
     ) -> anyhow::Result<()> {
         if items
@@ -137,8 +140,10 @@ impl SqliteStore {
                 QueueRefused(format!("item must be 1..={} bytes", super::MAX_ITEM_BYTES)).into(),
             );
         }
-        let rows: Vec<(Option<&[u8]>, Option<String>)> =
-            items.iter().map(|bytes| (Some(*bytes), None)).collect();
+        let rows: Vec<EventInsert<'_>> = items
+            .iter()
+            .map(|bytes| (Some(*bytes), None, ratchet_tree_option))
+            .collect();
         self.atomically(|| append_in(&self.conn, kind, user, room, &rows, now_unix))??;
         self.wake_event_readers();
         Ok(())
@@ -158,7 +163,7 @@ impl SqliteStore {
             EventKind::Consent,
             user,
             change.room.as_deref(),
-            &[(None, Some(json))],
+            &[(None, Some(json), None)],
             now_unix,
         ) {
             Ok(()) => Ok(()),
@@ -182,7 +187,7 @@ impl SqliteStore {
     ) -> anyhow::Result<(Vec<EventRow>, bool)> {
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
         let mut statement = self.conn.prepare(
-            "SELECT seq, kind, user_uri, room, bytes, consent_json, ts FROM events \
+            "SELECT seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option FROM events \
              WHERE seq > ?1 ORDER BY seq LIMIT ?2",
         )?;
         let rows = statement.query_map(params![after_seq, limit.saturating_add(1)], |r| {
@@ -194,13 +199,14 @@ impl SqliteStore {
                 r.get::<_, Option<Vec<u8>>>(4)?,
                 r.get::<_, Option<String>>(5)?,
                 r.get::<_, i64>(6)?,
+                r.get::<_, Option<Vec<u8>>>(7)?,
             ))
         })?;
         let mut out = Vec::new();
         let mut size = 0usize;
         let mut more = false;
         for row in rows {
-            let (seq, kind, user, room, bytes, consent_json, ts) = row?;
+            let (seq, kind, user, room, bytes, consent_json, ts, ratchet_tree_option) = row?;
             let len =
                 bytes.as_ref().map_or(0, Vec::len) + consent_json.as_ref().map_or(0, String::len);
             if i64::try_from(out.len()).unwrap_or(i64::MAX) >= limit
@@ -221,6 +227,7 @@ impl SqliteStore {
                 user,
                 room,
                 bytes,
+                ratchet_tree_option,
                 consent,
                 received_at: ts,
             });
@@ -291,12 +298,15 @@ impl SqliteStore {
 }
 
 /// Append `rows` (each a payload or a consent JSON) for `user` inside `tx`, numbering them from the cursor.
+/// One event to write: its bytes, its consent change, and a Welcome's tree option.
+type EventInsert<'a> = (Option<&'a [u8]>, Option<String>, Option<&'a [u8]>);
+
 fn append_in(
     tx: &rusqlite::Connection,
     kind: EventKind,
     user: &str,
     room: Option<&str>,
-    rows: &[(Option<&[u8]>, Option<String>)],
+    rows: &[EventInsert<'_>],
     now_unix: u64,
 ) -> anyhow::Result<()> {
     let user = mimi_core::uri::canonical(user);
@@ -330,13 +340,13 @@ fn append_in(
     let mut seq: i64 = tx.query_row("SELECT last_seq FROM event_cursor WHERE id = 1", [], |r| {
         r.get(0)
     })?;
-    for (bytes, consent_json) in rows {
+    for (bytes, consent_json, ratchet_tree_option) in rows {
         seq = seq
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("event sequence exhausted"))?;
         tx.execute(
-            "INSERT INTO events (seq, kind, user_uri, room, bytes, consent_json, ts) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO events (seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 seq,
                 kind_str(kind),
@@ -344,7 +354,8 @@ fn append_in(
                 room,
                 bytes,
                 consent_json,
-                i64::try_from(now_unix).unwrap_or(i64::MAX)
+                i64::try_from(now_unix).unwrap_or(i64::MAX),
+                ratchet_tree_option
             ],
         )?;
     }

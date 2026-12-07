@@ -660,10 +660,14 @@ impl Provider {
         now_unix: u64,
     ) -> anyhow::Result<()> {
         mimi_gate_welcome(welcome_bytes, self.accepted_suites())?; // K5, before it touches a queue
-                                                                   // The tree that came with the Welcome is queued after it, for the lane to hand the client (`queued_welcome.rs`).
-        let queued = crate::queued_welcome::with_tree(welcome_bytes, ratchet_tree_option);
-        self.store
-            .enqueue_room_welcome(recipient, room, &queued, now_unix)
+                                                                   // The tree that came with the Welcome is kept beside it, for the lane to hand the client (`queued_welcome.rs`).
+        self.store.enqueue_room_welcome(
+            recipient,
+            room,
+            welcome_bytes,
+            crate::queued_welcome::kept_option(ratchet_tree_option),
+            now_unix,
+        )
     }
 
     /// A Welcome that reached this provider in a `notify` (protocol-07 §5.5) from the hub of `room`, a room it does not
@@ -709,12 +713,8 @@ impl Provider {
         Ok(users)
     }
 
-    /// Take one Welcome queued for `recipient`, the Welcome alone (`queued_welcome.rs`).
     pub fn fetch_welcome(&self, recipient: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        Ok(self
-            .store
-            .fetch_welcome(recipient)?
-            .map(|queued| crate::queued_welcome::split(&queued).0.to_vec()))
+        self.store.fetch_welcome(recipient)
     }
 
     /// Take one Welcome queued for a user of this provider, named by name or by URI: a Welcome for a KeyPackage is

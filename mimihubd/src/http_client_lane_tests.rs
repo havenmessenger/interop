@@ -563,6 +563,7 @@ async fn a_welcome_item_names_its_room() {
                 "bob",
                 Some("mimi://havenmessenger.com/r/lounge"),
                 b"welcome-1",
+                None,
                 now_unix(),
             )
             .expect("queue");
@@ -624,6 +625,7 @@ async fn an_older_hubs_queued_welcomes_still_come_through_the_inbox() {
             "bob",
             Some("mimi://havenmessenger.com/r/lounge"),
             b"new-welcome",
+            None,
             now_unix(),
         )
         .expect("queue");

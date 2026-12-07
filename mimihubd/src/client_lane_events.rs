@@ -20,7 +20,6 @@ use tokio::sync::Notify;
 use crate::http::SharedProvider;
 use crate::store::{EventAck, EventCursor, EventRow};
 use crate::Provider;
-use mimihubd_api::wire::EventKind;
 
 pub use mimihubd_api::wire::{Event as WireEvent, EventBatch, WaitAnswer};
 pub use mimihubd_api::LANE_VERSION;
@@ -40,21 +39,14 @@ pub const MAX_WAIT_MS: u64 = mimihubd_api::wire::WaitRequest::MAX_TIMEOUT_MS;
 /// A stored event as the lane writes it: the MLS object in base64.
 impl From<EventRow> for WireEvent {
     fn from(row: EventRow) -> Self {
-        // A Welcome's tree, queued after it, goes beside it (`queued_welcome.rs`).
-        let (bytes, ratchet_tree_option) = match (&row.kind, &row.bytes) {
-            (EventKind::Welcome, Some(queued)) => {
-                let (welcome, tree) = crate::queued_welcome::split(queued);
-                (Some(welcome.to_vec()), tree.map(<[u8]>::to_vec))
-            }
-            _ => (row.bytes, None),
-        };
         Self {
             seq: row.seq,
             kind: row.kind,
             user: row.user,
             room: row.room,
-            bytes: bytes.map(|bytes| STANDARD.encode(bytes)),
-            ratchet_tree_option: ratchet_tree_option.map(|tree| STANDARD.encode(tree)),
+            bytes: row.bytes.map(|bytes| STANDARD.encode(bytes)),
+            // A Welcome's tree, kept beside it (`queued_welcome.rs`).
+            ratchet_tree_option: row.ratchet_tree_option.map(|tree| STANDARD.encode(tree)),
             consent: row.consent,
             received_at: row.received_at,
         }

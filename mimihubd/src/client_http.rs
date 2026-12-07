@@ -393,15 +393,12 @@ async fn inbox_fetch(
         welcomes: page
             .welcomes
             .into_iter()
-            .map(|item| {
-                let (welcome, tree) = crate::queued_welcome::split(&item.bytes);
-                Item {
-                    seq: item.id,
-                    bytes: STANDARD.encode(welcome),
-                    received_at: item.received_at,
-                    room: item.room.clone(),
-                    ratchet_tree_option: tree.map(|tree| STANDARD.encode(tree)),
-                }
+            .map(|item| Item {
+                seq: item.id,
+                bytes: STANDARD.encode(item.bytes),
+                received_at: item.received_at,
+                room: item.room,
+                ratchet_tree_option: item.ratchet_tree_option.map(|tree| STANDARD.encode(tree)),
             })
             .collect(),
         messages: items(page.messages),
