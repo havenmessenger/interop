@@ -1653,8 +1653,10 @@ impl Provider {
                 && commit.adds.is_empty()
                 && commit.removes.is_empty()
                 && commit.unread_app_data.is_empty();
-            let only_clients = (!commit.adds.is_empty() || !commit.removes.is_empty())
-                && commit.unread_app_data.is_empty();
+            // Beside its clients, such a Commit may carry the did_webvh_heads record, the only unread component this hub
+            // takes (checked above, and held to the group rules on the room's tree): a did_webvh member's Add raises
+            // the record to the head that authorizes the device it adds.
+            let only_clients = !commit.adds.is_empty() || !commit.removes.is_empty();
             return match joiner {
                 Some(_) => Ok(()),
                 None if only_held_updates => Ok(()),

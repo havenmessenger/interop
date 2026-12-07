@@ -6,6 +6,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`: a member's Commit that adds or removes clients without changing the list may also carry the
+  `did_webvh_heads` record, as a did_webvh member's Add of its own device does when it raises the record to the head
+  that authorizes the device. Such a Commit was refused as carrying no change. The record stays held to the group
+  rules.
 - `mimihubd`: in a room whose tree the hub keeps, a member's Commit that adds or removes clients and changes no list is
   taken when each client is allowed: a further client of the committer's own user with `canAddOwnClient`, its own
   client removed with `canRemoveOwnClient`, another participant's with `canKick` (room-policy-04 §8.1.1-§8.1.2). Such a

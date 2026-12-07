@@ -527,3 +527,144 @@ fn a_record_created_in_a_basic_room_is_refused() {
         answer.err()
     );
 }
+
+/// A room of Alice and Bob (did_webvh), Bob with one device, seeded on a hub listing both; Bob's log then gains the key of
+/// his second device. What a Commit about that device is made from.
+struct OwnDeviceRoom {
+    p: Provider,
+    alice: Member,
+    alices: MlsGroup,
+    bob1: Member,
+    bobs: MlsGroup,
+    bob2: Member,
+    /// The record raised to the head that authorizes Bob's second device.
+    raised: Vec<u8>,
+}
+
+fn own_device_room() -> OwnDeviceRoom {
+    let alice = Member::did_webvh(ALICE, "alice");
+    let mut bob1 = Member::new(BOB);
+    let mut bob2 = Member::new(BOB);
+    let key = |m: &Member| -> mls_didwebvh::PublicKey {
+        m.credential.signature_key.as_slice().try_into().unwrap()
+    };
+    let mut bob_log = log("bob", 0x0b, &[key(&bob1)], &[BOB]);
+    bob1.credential.credential = mls_credential(&bob_log.credential().unwrap());
+    let mut alices = group(&alice, GROUP);
+    let (_commit, group_info, tree, welcome) = commit_welcoming(
+        &mut alices,
+        &alice,
+        Change {
+            adds: vec![&bob1],
+            record: Some(record([head_of(&alice), head_of(&bob1)])),
+            ..Change::default()
+        },
+    );
+    let bobs = join(&bob1, welcome.unwrap(), &tree);
+    let p = hub_listing(&[ALICE, BOB]);
+    seed(&p, &group_info, &tree);
+    bob_log
+        .append(
+            "2026-11-26T10:00:02Z",
+            &mls_didwebvh::controller::Parameters::default(),
+            &mls_didwebvh::controller::UpdateKey::from_seed(&[0x0b; 32]),
+            &[key(&bob1), key(&bob2)],
+        )
+        .unwrap();
+    bob2.credential.credential = mls_credential(&bob_log.credential().unwrap());
+    let raised = record([
+        head_of(&alice),
+        mls_didwebvh::DidWebvhHead::from_log(bob_log.verified()),
+    ]);
+    OwnDeviceRoom {
+        p,
+        alice,
+        alices,
+        bob1,
+        bobs,
+        bob2,
+        raised,
+    }
+}
+
+impl OwnDeviceRoom {
+    fn apply(&self, commit: &[u8]) -> Result<(), UpdateRefusal> {
+        self.p.apply_commit_bundle(
+            ROOM,
+            commit,
+            None,
+            Some(&PeerIdentity::signed("example.com")),
+            2,
+        )
+    }
+
+    fn members(&self) -> usize {
+        let tracking = self.p.room_tracking(ROOM).unwrap().unwrap();
+        openmls::prelude::PublicGroup::load(
+            &self.p.store.groups(),
+            &openmls::prelude::GroupId::from_slice(&tracking.group_id),
+        )
+        .unwrap()
+        .unwrap()
+        .members()
+        .count()
+    }
+}
+
+/// Bob, a did_webvh member with one device in the room, adds a second device of his own through `update`: his log
+/// gains the device's key, and his Commit adds it with the record raised to that head, changing no participant list.
+/// The hub takes it (`canAddOwnClient` is not checked: the room has no roles); the tree holds three clients. The same
+/// Commit from Alice, adding a device of Bob's, is refused as not her own; Bob's without the raised record is refused by
+/// the group rules. Revert check: require a client-only Commit to carry no app data, and Bob's Commit is refused as
+/// carrying no change.
+#[test]
+fn a_did_webvh_member_adds_its_own_device_with_its_raised_head_through_update() {
+    let mut room = own_device_room();
+    let raised = room.raised.clone();
+    let (bytes, _, _) = commit(
+        &mut room.bobs,
+        &room.bob1,
+        Change {
+            adds: vec![&room.bob2],
+            record: Some(raised),
+            ..Change::default()
+        },
+    );
+    let taken = room.apply(&bytes);
+    assert!(taken.is_ok(), "PLANT-DIDWEBVH-OWN-FURTHER-LEAF: {taken:?}");
+    assert_eq!(room.members(), 3);
+
+    let mut room = own_device_room();
+    let raised = room.raised.clone();
+    let (bytes, _, _) = commit(
+        &mut room.alices,
+        &room.alice,
+        Change {
+            adds: vec![&room.bob2],
+            record: Some(raised),
+            ..Change::default()
+        },
+    );
+    let refused = room.apply(&bytes);
+    assert!(
+        matches!(&refused, Err(UpdateRefusal::Invalid(why)) if *why == crate::list_leaves::NOT_OWN_CLIENT),
+        "PLANT-DIDWEBVH-ADD-ANOTHERS: {refused:?}"
+    );
+    assert_eq!(room.members(), 2);
+
+    let mut room = own_device_room();
+    let (bytes, _, _) = commit(
+        &mut room.bobs,
+        &room.bob1,
+        Change {
+            adds: vec![&room.bob2],
+            ..Change::default()
+        },
+    );
+    let refused = room.apply(&bytes);
+    assert!(
+        matches!(&refused, Err(UpdateRefusal::Invalid(why)) if why.contains("Record matches")),
+        "PLANT-DIDWEBVH-OWN-UNRAISED: {refused:?}"
+    );
+    assert_eq!(room.members(), 2);
+}

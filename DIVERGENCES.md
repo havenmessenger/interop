@@ -892,7 +892,12 @@ participant's clients, without changing the Participant List". No capability let
 user who is already listed.
 
 In a room whose tree the hub keeps, a member's Commit that adds or removes clients and changes no list, no policy and
-no metadata is taken when every client in it is allowed (`mimihubd/src/list_leaves.rs`):
+no metadata is taken when every client in it is allowed (`mimihubd/src/list_leaves.rs`). Beside its clients it may
+carry the `did_webvh_heads` record (DIV-24), held to the group rules: a did_webvh member's Add raises the record to the
+head that authorizes the device it adds. A Commit that carries the record and no client change (a member raising its
+recorded head with no device added or removed, as a log rotation would) is still refused as carrying no change: no
+client this hub serves sends one, since the clients raise the record only from the tree a Commit's own adds and
+removes leave. A client that rotates a member's log in a room, with no device change, would need it taken.
 
 - an added client of a user listed before the Commit is the committer's own user's, and that user's role holds
   `canAddOwnClient` (refused `not-own-client` or `no-add-own-client`); a client of a user the same Commit lists is
