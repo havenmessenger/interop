@@ -1,7 +1,10 @@
 //! A tracked room's clients and its participant list stay paired (room-policy-04 §8.1.2, protocol-07 §7.5).
 //!
 //! MIMI lists users, and a user may have several clients (leaves). After every Commit a tracked room accepts:
-//! - each client the Commit adds is a client of a user listed after it;
+//! - each client the Commit adds is a client of a user listed after it, and a further client of a user listed before it
+//!   too (a client added with no change to its user's place in the list) is the committer's own: a member adds "other
+//!   clients that share the same user identity (via Add proposals)" only by `canAddOwnClient` (room-policy-04 §8.1.1),
+//!   and no capability lets it add a client of another listed user;
 //! - a user the Commit takes off the list keeps no client in the group ("There MUST NOT be any clients of the removed
 //!   user in the MLS group after the corresponding commit");
 //! - a client of a user who stays listed is removed by that user, as its own client (`canRemoveOwnClient`), by a Remove
@@ -53,6 +56,9 @@ pub(crate) struct ListAndLeaves {
     /// Each client the Commit gives a new leaf (an Update, or the committer's leaf in its update path): its credential
     /// and signature key before, and its new leaf's.
     pub renewed: Vec<Renewal>,
+    /// The committer's user: the user of its leaf for a member's Commit, the joiner for an external Commit; `None` when
+    /// its credential names no user.
+    pub committer: Option<String>,
 }
 
 pub(crate) const ADDED_NOT_LISTED: &str =
@@ -64,11 +70,17 @@ pub(crate) const CLIENT_OF_ANOTHER: &str =
      not remove as its own and no member who may kick removed";
 pub(crate) const CLIENT_CHANGES_USER: &str =
     "a client's new leaf names another user than the client's";
+pub(crate) const NOT_OWN_CLIENT: &str =
+    "not-own-client: the Commit adds a further client of a listed participant that is not the committer's own";
+pub(crate) const NO_ADD_OWN_CLIENT: &str =
+    "no-add-own-client: the Commit adds a further client of the committer's own, and the committer's role does not \
+     hold canAddOwnClient";
 
 /// Refuses a Commit after which the room's clients and its list are not paired, by the rules in the module doc.
 /// `policy` is the room's policy, when it has roles: removing one's own client then needs `canRemoveOwnClient` in the
-/// user's role, and removing another's needs `canKick` in the proposer's. A room without roles has no capability to
-/// check: a user may remove its own client there, and no one may remove another's without taking it off the list.
+/// user's role, and removing another's needs `canKick` in the proposer's; adding a further client of one's own needs
+/// `canAddOwnClient`. A room without roles has no capability to check: a user may add and remove its own clients
+/// there, and no one may add or remove another's without changing the list.
 pub(crate) fn require_paired(
     view: &ListAndLeaves,
     policy: Option<&RoomPolicy>,
@@ -87,6 +99,24 @@ pub(crate) fn require_paired(
         .any(|user| !user.as_deref().is_some_and(listed_after))
     {
         return Err(ADDED_NOT_LISTED);
+    }
+    let has_roles = policy.is_some_and(|policy| !policy.roles.is_empty());
+    for user in view.added.iter().flatten() {
+        // A client of a user the Commit lists is authorized with the list change that lists it (the addition, or an
+        // open or external join); only a further client of a user already listed is judged here.
+        let Some((_, role)) = view.before.iter().find(|(listed, _)| listed == user) else {
+            continue;
+        };
+        if view.committer.as_deref() != Some(user.as_str()) {
+            return Err(NOT_OWN_CLIENT);
+        }
+        if has_roles
+            && !policy
+                .and_then(|policy| policy.role(*role))
+                .is_some_and(|role| role.has(Capability::AddOwnClient))
+        {
+            return Err(NO_ADD_OWN_CLIENT);
+        }
     }
     for (user, _) in &view.before {
         if !listed_after(user)

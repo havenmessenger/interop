@@ -525,3 +525,6 @@ fn a_policy_change_needs_its_capability() {
     apply(&p, &alices).unwrap();
     assert!(p.room_policy(ROOM).unwrap().unwrap().base.discoverable);
 }
+
+#[path = "own_client_commit_tests.rs"]
+mod own_clients;

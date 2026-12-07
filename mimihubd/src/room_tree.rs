@@ -221,6 +221,12 @@ impl StagedRoomCommit {
             removed,
             leaves_after,
             renewed,
+            committer: match &self.joiner {
+                Some(joiner) => Some(joiner.clone()),
+                None => self
+                    .committer_leaf
+                    .and_then(|leaf| member_uri(&self.group, leaf)),
+            },
         })
     }
 }

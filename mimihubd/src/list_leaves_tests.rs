@@ -52,6 +52,7 @@ fn room() -> ListAndLeaves {
         removed: Vec::new(),
         leaves_after: leaves(&[ALICE, BOB, BOB, CAROL]),
         renewed: Vec::new(),
+        committer: Some(ALICE.into()),
     }
 }
 
@@ -269,4 +270,48 @@ fn a_member_who_may_kick_removes_another_listed_users_client() {
         "PLANT-HUB-KICK: canKick removes another participant's client without changing the list"
     );
     assert_eq!(require_paired(&view, None), Err(CLIENT_OF_ANOTHER));
+}
+
+/// A further client of a listed user is the committer's own or refused, and needs canAddOwnClient where the room has
+/// roles; a room without roles checks only that it is the committer's own. A client of a user the Commit newly lists is
+/// the list change's, not judged here. A committer whose credential names no user adds no further client. Revert check:
+/// skip the own-user test, and Alice's Add of Bob's client is accepted.
+#[test]
+fn a_further_client_is_the_committers_own_with_add_own_client() {
+    let may_add_own = policy(vec![Capability::AddOwnClient]);
+    let bobs = |committer: Option<&str>| ListAndLeaves {
+        added: leaves(&[BOB]),
+        leaves_after: leaves(&[ALICE, BOB, BOB, BOB, CAROL]),
+        committer: committer.map(str::to_string),
+        ..room()
+    };
+    assert_eq!(require_paired(&bobs(Some(BOB)), Some(&may_add_own)), Ok(()));
+    assert_eq!(
+        require_paired(&bobs(Some(ALICE)), Some(&may_add_own)),
+        Err(NOT_OWN_CLIENT),
+        "PLANT-ADD-OWN-USER: a further client of another listed user"
+    );
+    assert_eq!(
+        require_paired(&bobs(None), Some(&may_add_own)),
+        Err(NOT_OWN_CLIENT)
+    );
+    assert_eq!(
+        require_paired(&bobs(Some(BOB)), Some(&may_remove_own())),
+        Err(NO_ADD_OWN_CLIENT)
+    );
+    assert_eq!(require_paired(&bobs(Some(BOB)), None), Ok(()));
+    assert_eq!(
+        require_paired(&bobs(Some(ALICE)), None),
+        Err(NOT_OWN_CLIENT)
+    );
+    let newly_listed = ListAndLeaves {
+        after: users(&[ALICE, BOB, CAROL, "mimi://d.example/u/dave"]),
+        added: leaves(&["mimi://d.example/u/dave"]),
+        committer: Some(ALICE.into()),
+        ..room()
+    };
+    assert_eq!(
+        require_paired(&newly_listed, Some(&may_remove_own())),
+        Ok(())
+    );
 }

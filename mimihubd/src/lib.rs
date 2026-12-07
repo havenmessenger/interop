@@ -1416,6 +1416,7 @@ impl Provider {
             &commit,
             joiner.as_deref(),
             held_updates > 0,
+            tracked.is_some(),
             now_unix,
         )?;
         self.store
@@ -1638,19 +1639,30 @@ impl Provider {
         commit: &DecodedCommit,
         joiner: Option<&str>,
         carries_held_update: bool,
+        tracked: bool,
         now_unix: u64,
     ) -> Result<(), UpdateRefusal> {
-        // An external Commit by a listed user's new client changes nothing here, nor does one whose every proposal is a
-        // member's Update this hub held, taken in by reference: it adds and removes no client by value and carries no
-        // other change. Any other Commit carries a change.
+        // A Commit that changes no list or policy is taken when it is an external Commit by a listed user's new client;
+        // when its every proposal is a member's Update this hub held, taken in by reference; or, in a room whose tree
+        // this hub keeps, when it adds or removes clients and nothing else: each such client was judged against the
+        // list before this (`list_leaves.rs`: a further client of one's own by canAddOwnClient, one's own client removed
+        // by canRemoveOwnClient, another's by canKick, room-policy-04 §8.1.1-§8.1.2). A room whose tree this hub does not
+        // keep cannot name the committer of such a Commit, and refuses it.
         if commit.updates.is_empty() {
             let only_held_updates = carries_held_update
                 && commit.adds.is_empty()
                 && commit.removes.is_empty()
                 && commit.unread_app_data.is_empty();
+            let only_clients = (!commit.adds.is_empty() || !commit.removes.is_empty())
+                && commit.unread_app_data.is_empty();
             return match joiner {
                 Some(_) => Ok(()),
                 None if only_held_updates => Ok(()),
+                None if only_clients && tracked => Ok(()),
+                None if only_clients => Err(UpdateRefusal::Invalid(
+                    "no-change-untracked: a Commit that adds or removes clients and changes no list, in a room whose \
+                     tree this hub does not keep, so its committer cannot be named",
+                )),
                 None => Err(UpdateRefusal::Invalid(
                     "the Commit carries no participant-list, room-policy or room-metadata change",
                 )),
