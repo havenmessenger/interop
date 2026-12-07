@@ -61,6 +61,7 @@ pub mod peer_directory;
 pub mod policy;
 pub mod problem;
 pub mod provider_auth;
+mod queued_welcome;
 pub mod request_signing;
 pub mod requester;
 pub mod role_checks;
@@ -655,11 +656,14 @@ impl Provider {
         recipient: &str,
         room: Option<&str>,
         welcome_bytes: &[u8],
+        ratchet_tree_option: Option<&[u8]>,
         now_unix: u64,
     ) -> anyhow::Result<()> {
         mimi_gate_welcome(welcome_bytes, self.accepted_suites())?; // K5, before it touches a queue
+                                                                   // The tree that came with the Welcome is queued after it, for the lane to hand the client (`queued_welcome.rs`).
+        let queued = crate::queued_welcome::with_tree(welcome_bytes, ratchet_tree_option);
         self.store
-            .enqueue_room_welcome(recipient, room, welcome_bytes, now_unix)
+            .enqueue_room_welcome(recipient, room, &queued, now_unix)
     }
 
     /// A Welcome that reached this provider in a `notify` (protocol-07 §5.5) from the hub of `room`, a room it does not
@@ -692,7 +696,8 @@ impl Provider {
         for kpref in members {
             if let Some(user) = self.store.client_for_kpref(&kpref)? {
                 // A user whose Welcome queue refuses it is skipped; the Welcome still reaches the others it names.
-                match self.relay_welcome(&user, Some(room), &welcome, now_unix) {
+                let tree = message_and_tail.get(welcome.len()..);
+                match self.relay_welcome(&user, Some(room), &welcome, tree, now_unix) {
                     Ok(()) => users.push(user),
                     Err(error) if error.downcast_ref::<store::QueueRefused>().is_some() => eprintln!(
                         "[mimihubd] welcome: skipped a local user, its queue refused the Welcome: {error}"
@@ -704,8 +709,12 @@ impl Provider {
         Ok(users)
     }
 
+    /// Take one Welcome queued for `recipient`, the Welcome alone (`queued_welcome.rs`).
     pub fn fetch_welcome(&self, recipient: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        self.store.fetch_welcome(recipient)
+        Ok(self
+            .store
+            .fetch_welcome(recipient)?
+            .map(|queued| crate::queued_welcome::split(&queued).0.to_vec()))
     }
 
     /// Take one Welcome queued for a user of this provider, named by name or by URI: a Welcome for a KeyPackage is
@@ -713,14 +722,14 @@ impl Provider {
     /// both are read, the name first, whichever spelling the user is named by.
     pub fn take_local_welcome(&self, user: &str) -> anyhow::Result<Option<Vec<u8>>> {
         let name = self.key_package_user(user);
-        if let Some(welcome) = self.store.fetch_welcome(&name)? {
+        if let Some(welcome) = self.fetch_welcome(&name)? {
             return Ok(Some(welcome));
         }
         let uri = format!("mimi://{}/u/{name}", self.domain);
         if !self.is_local_user(&uri) || name.contains('/') {
             return Ok(None);
         }
-        self.store.fetch_welcome(&uri)
+        self.fetch_welcome(&uri)
     }
 
     /// Submit an application message (opaque MLS PrivateMessage) for `recipient`. NOT suite-gated - it

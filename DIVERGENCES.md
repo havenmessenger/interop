@@ -639,7 +639,11 @@ read. The same question gates the JSON-lane `/mimi/v1/notify`, which takes a `ro
 
 What a `/notify` delivers: a Welcome is queued for each local user whose published KeyPackage it names (this provider
 records each KeyPackage's `KeyPackageRef` when it is published, so the recipient comes from its own map and never from
-the peer), and makes that user a member of the room here. Anything else (an application message, a Commit, a
+the peer), and makes that user a member of the room here. The Welcome is queued with the `RatchetTreeOption` that came
+beside it (a hub may send the tree there rather than in the Welcome's GroupInfo), and the lane hands the client both:
+the inbox item and the event carry the Welcome as `bytes` and the option as `ratchet_tree_option`. The client joins
+with that tree and checks it against the Welcome's GroupInfo; the hub vouches for nothing in it. The JSON compatibility
+lane's `/mimi/v1/welcome` still hands out the Welcome alone. Anything else (an application message, a Commit, a
 proposal) is queued for the room's members here (DIV-5). For a room with no member here it is refused with `404` and
 the RFC 9457 problem `no-local-member` ([docs/problems.md](docs/problems.md#no-local-member)) rather than answered 201
 and delivered to nobody, and the sender should drop the delivery rather than retry it. The refusal is decided before

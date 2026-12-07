@@ -474,7 +474,7 @@ async fn ingest_welcome(
     let queued = k.recipient.is_some();
     let r = match k.recipient {
         // This compatibility route names no room, so the Welcome is queued without one.
-        Some(rcpt) => g.relay_welcome(&rcpt, None, &body, now_unix()),
+        Some(rcpt) => g.relay_welcome(&rcpt, None, &body, None, now_unix()),
         None => g.ingest_foreign_welcome(&body),
     };
     eprintln!(
@@ -1243,6 +1243,10 @@ mod client_lane_relay_tests;
 #[cfg(test)]
 #[path = "http_client_lane_rooms_tests.rs"]
 mod client_lane_rooms_tests;
+#[cfg(test)]
+#[path = "http_client_lane_welcome_tree_tests.rs"]
+mod client_lane_welcome_tree_tests;
+
 #[cfg(test)]
 #[path = "http_client_lane_tests.rs"]
 mod client_lane_tests;

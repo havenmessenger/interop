@@ -87,7 +87,7 @@ async fn scenario(l: &Lane, inputs: &Inputs) -> Vec<String> {
             p.add_participant(room, BOB, 1).unwrap();
             p.set_member_role(room, BOB, ROLE_MEMBER).unwrap();
         }
-        p.relay_welcome(BOB, Some(&rooms[0]), &inputs.welcome, 0)
+        p.relay_welcome(BOB, Some(&rooms[0]), &inputs.welcome, None, 0)
             .unwrap();
     }
     let send = |user: &str, room: &str, message: &[u8]| {

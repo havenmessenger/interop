@@ -342,6 +342,10 @@ struct Item {
     /// For a Welcome, the room it joins, as the hub queued it (left out when the hub had none to give).
     #[serde(skip_serializing_if = "Option::is_none")]
     room: Option<String>,
+    /// For a Welcome, the `RatchetTreeOption` that came with it, base64 (left out when none did): the tree to join
+    /// with when the Welcome's GroupInfo carries none (`queued_welcome.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ratchet_tree_option: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -381,11 +385,25 @@ async fn inbox_fetch(
                 bytes: STANDARD.encode(item.bytes),
                 received_at: item.received_at,
                 room: item.room,
+                ratchet_tree_option: None,
             })
             .collect()
     };
     Json(FetchAnswer {
-        welcomes: items(page.welcomes),
+        welcomes: page
+            .welcomes
+            .into_iter()
+            .map(|item| {
+                let (welcome, tree) = crate::queued_welcome::split(&item.bytes);
+                Item {
+                    seq: item.id,
+                    bytes: STANDARD.encode(welcome),
+                    received_at: item.received_at,
+                    room: item.room.clone(),
+                    ratchet_tree_option: tree.map(|tree| STANDARD.encode(tree)),
+                }
+            })
+            .collect(),
         messages: items(page.messages),
         more: page.more,
     })

@@ -2262,7 +2262,7 @@ const RATCHET_TREE_DISTRIBUTION_SERVICE: u8 = 4;
 
 /// The length of a `RatchetTreeOption` (draft-ietf-mls-ratchet-tree-options §3) at the start of `bytes`: its
 /// representation, then the tree (`full`) or the URL (`httpsUrl`) as a `<V>` vector, or nothing.
-fn ratchet_tree_option_len(bytes: &[u8]) -> Result<usize, WireError> {
+pub fn ratchet_tree_option_len(bytes: &[u8]) -> Result<usize, WireError> {
     match bytes.first() {
         Some(&RATCHET_TREE_FULL) => Ok(1 + vl_len(&bytes[1..], "ratchet_tree")?),
         Some(&RATCHET_TREE_HTTPS_URL) => Ok(1 + vl_len(&bytes[1..], "ratchet_tree_url")?),

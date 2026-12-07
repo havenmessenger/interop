@@ -6,6 +6,12 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`, `mimihubd-api`: a Welcome reaches the lane client with the `RatchetTreeOption` that came beside it. A
+  Welcome another hub fanned out with its tree beside it (protocol-07 §5.5) was queued without the tree, so a client
+  could not join a room whose Welcome leaves the tree out of its GroupInfo. The inbox item and the event (`Event`)
+  carry `ratchet_tree_option`, base64, when one came; the client joins with it and checks it against the Welcome. The
+  JSON compatibility lane's Welcome fetch is unchanged. **Breaking for a caller that builds `mimihubd_api::wire::Event`
+  as a struct literal**; reading one is unchanged (the field defaults to none).
 - `mimihubd`: createRoom answers `app_components` with the components a lane room starts with, naming them and the
   participant list the client adds (0x0022, 0x0024, 0x0025, 0x0027). mls-extensions-11 §5 makes a GroupContext invalid
   when its app data dictionary holds a component its `app_components` does not list, so a strict client refused the

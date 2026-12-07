@@ -47,6 +47,10 @@ pub struct Event {
     /// The MLS object, base64 (standard alphabet), for a Welcome or a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<String>,
+    /// For a Welcome, the `RatchetTreeOption` (draft-ietf-mls-ratchet-tree-options §3) that came with it, base64: the
+    /// tree to join with when the Welcome's GroupInfo carries none. Left out when none came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratchet_tree_option: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consent: Option<ConsentChange>,
     /// When the hub took it, in Unix seconds.
