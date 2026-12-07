@@ -52,6 +52,42 @@ fn enroll_writes_the_handle_into_the_hubs_store_with_no_certificate_configured()
 }
 
 #[test]
+fn enroll_beside_a_running_hub_in_write_ahead_logging_and_the_hub_writes_on() {
+    let dir = fresh_dir("wal");
+    let path = dir.join("hub.db").to_str().unwrap().to_owned();
+    let hub = Provider::open("example.com", &path).unwrap();
+    let mode: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        mode, "wal",
+        "the running hub's store is in write-ahead logging"
+    );
+
+    let ran = enroll(&path, "frank");
+
+    assert!(
+        ran.status.success(),
+        "STORE-WAL-ENROLL: a second process enrolls beside the running hub: {}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert_eq!(
+        hub.identifier_query("frank", 0).unwrap(),
+        IdentifierQueryResult::Found,
+        "the running hub reads what the other process wrote"
+    );
+    hub.enroll("grace").unwrap();
+    assert_eq!(
+        hub.identifier_query("grace", 0).unwrap(),
+        IdentifierQueryResult::Found,
+        "and goes on writing after it"
+    );
+    drop(hub);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn enroll_at_a_path_with_no_database_fails_and_creates_none() {
     let dir = fresh_dir("missing");
     let path = dir.join("hub.db").to_str().unwrap().to_owned();

@@ -378,6 +378,34 @@ fn add_column(
     Ok(true)
 }
 
+/// Put the store in write-ahead logging, unless it is already. Switching needs the file to itself, and SQLite answers a
+/// connection that asks while another holds it with "database is locked" at once rather than waiting, so the switch is
+/// tried again for as long as the busy timeout would wait. A file store that still cannot switch stops the open.
+fn switch_to_wal(conn: &Connection) -> anyhow::Result<()> {
+    let current: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+    if current == "wal" || current == "memory" {
+        return Ok(());
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            Ok(mode) if mode == "wal" || mode == "memory" => return Ok(()),
+            Ok(mode) => anyhow::bail!(
+                "the store did not switch to write-ahead logging (its journal mode is {mode})"
+            ),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::DatabaseBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 impl SqliteStore {
     /// Open (or create) the store at `path`, running migrations. Use for production.
     pub fn open(path: &str) -> anyhow::Result<Self> {
@@ -397,6 +425,11 @@ impl SqliteStore {
         // The atomic single-statement claim (K1) is still the correctness primitive; this just makes
         // contention graceful rather than erroring.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Write-ahead logging: a reader never holds up the writer, so a copy of the store or an operator's read does not
+        // stall requests. The mode is kept in the file: a store made in rollback-journal mode converts on its first open
+        // here, with its data as it was. The store is then hub.db with hub.db-wal and hub.db-shm beside it, and hub.db
+        // alone is no longer a whole copy. An in-memory store keeps the mode SQLite gives it.
+        switch_to_wal(&conn)?;
         // The schema and its migrations run in one IMMEDIATE transaction, which takes the write lock before it reads. A
         // deferred one that read and then wrote could be refused at once ("database is locked", without the busy handler,
         // since waiting there could deadlock) while another connection opens the same file, as `mimihubd enroll` does
@@ -1945,6 +1978,9 @@ impl SqliteStore {
 #[cfg(test)]
 #[path = "store_key_package_tests.rs"]
 mod key_package_tests;
+#[cfg(test)]
+#[path = "store_wal_tests.rs"]
+mod wal_tests;
 
 #[cfg(test)]
 #[path = "store_key_package_client_tests.rs"]

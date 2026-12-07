@@ -6,6 +6,11 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`: **the store runs in write-ahead logging.** A store made in rollback-journal mode converts on its first open,
+  with its data as it was, and keeps the mode from then on. A reader no longer holds up the hub's writes, so a copy of
+  the store or an operator's read does not stall requests, and `mimihubd enroll` beside a running hub works as before.
+  **For operators:** the store is now the database file with `-wal` and `-shm` files beside it, and the file alone is not
+  a whole copy. Stop the hub and copy all three, never the file by itself while it runs.
 - `mimihubd`: `serde_json` is 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650). `mls-didwebvh` pins it exactly, so the
   workspace takes `mls-didwebvh` from a fork at one revision, the upstream revision with only that pin moved; the
   manifest-purity guard accepts that revision and no other, and has a self-test.
