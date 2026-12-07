@@ -959,3 +959,14 @@ What the hub does (`mimi_core::room_policy::RoomPolicy::validate`, `mimihubd/src
 
 A user who may join is the one who may fetch the room's GroupInfo (DIV-1): an unlisted user may fetch it when an open
 join into some role role 0 offers would be taken now.
+
+## DIV-27 - what the hub reads of `app_components`
+
+draft-ietf-mls-extensions-11 §5: a GroupContext's `app_components` lists the components every member must support,
+and it is invalid if its app data dictionary holds an entry for a component (other than `app_components` and
+`safe_aad`) that the list does not name; a member's leaf must list every component the group requires.
+
+createRoom answers an `app_components` naming the components a lane room starts with (DIV-19), and the `mls_lab`
+example names every component its rooms hold. The hub itself checks neither rule: a room whose GroupContext names
+fewer, or none, is taken and tracked as before, and a member whose leaf lists fewer is added. The rules are the
+clients' to keep, as the draft has them; the hub carries what they send.

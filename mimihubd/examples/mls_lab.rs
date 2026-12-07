@@ -64,11 +64,31 @@ const DID_WEBVH: mls_didwebvh::CodePoints = mls_didwebvh::CodePoints::DEFAULT;
 
 /// An `app_components` value naming `ids`: `ComponentID component_ids<V>`.
 fn app_components(ids: &[u16]) -> Vec<u8> {
-    let mut out = vec![u8::try_from(ids.len() * 2).unwrap_or(u8::MAX)];
-    for id in ids {
-        out.extend_from_slice(&id.to_be_bytes());
+    mimi_core::app_components::encode_component_ids(ids)
+}
+
+/// The MIMI room components a lab client's leaf supports: the participant list, the room metadata, the operational
+/// policy, the roles list and the base room policy (mls-extensions §5: a member's leaf lists every component its group
+/// requires), and the heads record for a `did_webvh` client.
+fn supported_components(did_webvh: bool) -> Vec<u16> {
+    let mut ids = vec![0x0022, 0x0023, 0x0024, 0x0025, 0x0027];
+    if did_webvh {
+        ids.push(DID_WEBVH.heads_component());
     }
-    out
+    ids
+}
+
+/// The leaf extensions of a lab client's leaf: an app data dictionary whose `app_components` lists what it supports.
+fn leaf_extensions(did_webvh: bool) -> Result<Extensions<LeafNode>, String> {
+    let mut dictionary = AppDataDictionary::new();
+    let _ = dictionary.insert(
+        APP_COMPONENTS,
+        app_components(&supported_components(did_webvh)),
+    );
+    Extensions::single(Extension::AppDataDictionary(
+        AppDataDictionaryExtension::new(dictionary),
+    ))
+    .map_err(|e| format!("{e:?}"))
 }
 
 /// A `did_webvh` credential for `uri` authorizing `signature_key`: a one-entry log at the URI's host, its path the URI's
@@ -167,21 +187,9 @@ impl Member {
     }
 
     fn key_package(&self) -> Result<KeyPackage, String> {
-        let mut builder =
-            KeyPackage::builder().leaf_node_capabilities(capabilities(self.is_did_webvh()));
-        if self.is_did_webvh() {
-            let mut dictionary = AppDataDictionary::new();
-            let _ = dictionary.insert(
-                APP_COMPONENTS,
-                app_components(&[DID_WEBVH.heads_component()]),
-            );
-            builder = builder.leaf_node_extensions(
-                Extensions::single(Extension::AppDataDictionary(
-                    AppDataDictionaryExtension::new(dictionary),
-                ))
-                .map_err(|e| format!("{e:?}"))?,
-            );
-        }
+        let builder = KeyPackage::builder()
+            .leaf_node_capabilities(capabilities(self.is_did_webvh()))
+            .leaf_node_extensions(leaf_extensions(self.is_did_webvh())?);
         Ok(builder
             .build(SUITE, &self.provider, &self.signer, self.credential.clone())
             .map_err(|e| format!("{e:?}"))?
@@ -264,19 +272,25 @@ impl Lab {
             self.heads = mls_didwebvh::DidWebvhHeads::new();
             self.heads.insert(head);
             let _ = dictionary.insert(
-                APP_COMPONENTS,
-                app_components(&[DID_WEBVH.heads_component()]),
-            );
-            let _ = dictionary.insert(
                 DID_WEBVH.heads_component(),
                 self.heads.encode().map_err(|e| format!("{e}"))?,
             );
         }
+        // `app_components` names every component the GroupContext holds state for (mls-extensions §5), those createRoom
+        // answered and those added here.
+        let held: Vec<u16> = dictionary
+            .entries()
+            .map(|entry| entry.id())
+            .filter(|id| *id != APP_COMPONENTS)
+            .collect();
+        let _ = dictionary.insert(APP_COMPONENTS, app_components(&held));
         let config = MlsGroupCreateConfig::builder()
             .ciphersuite(SUITE)
             .wire_format_policy(MIXED_PLAINTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
             .capabilities(capabilities(did_webvh))
+            .with_leaf_node_extensions(leaf_extensions(did_webvh)?)
+            .map_err(|e| format!("{e:?}"))?
             .with_group_context_extensions(
                 Extensions::single(Extension::AppDataDictionary(
                     AppDataDictionaryExtension::new(dictionary),

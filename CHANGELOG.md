@@ -6,6 +6,12 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`: createRoom answers `app_components` with the components a lane room starts with, naming them and the
+  participant list the client adds (0x0022, 0x0024, 0x0025, 0x0027). mls-extensions-11 §5 makes a GroupContext invalid
+  when its app data dictionary holds a component its `app_components` does not list, so a strict client refused the
+  Welcome of a room built from the answer. A client adds to the list any component of its own it puts in the
+  GroupContext. The `mls_lab` example names every component its rooms hold, in both modes, and its leaves list the MIMI
+  room components. `mimi-core`: `app_components` module, the list's codec and the two checks a strict client makes.
 - `mimi-core`: `SubmitMessageResponse::Accepted` carries `frank: Option<Frank>`, and a success with a frank
   (protocol-07 §5.4: `server_frank[32]`, a `CipherSuite`, `franking_integrity_signature<V>`) decodes; it was refused, so
   the lane answered 502 for a message a franking hub had accepted. The frank is kept as sent, not verified (DIV-9).

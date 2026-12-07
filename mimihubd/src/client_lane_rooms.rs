@@ -59,6 +59,15 @@ pub struct LaneRoomProfile {
     pub room_policy: RoomPolicy,
 }
 
+/// The components a lane room's GroupContext holds state for from its creation: the participant list, the operational
+/// policy, the roles list and the base room policy.
+pub const LANE_ROOM_COMPONENT_IDS: [u16; 4] = [
+    mimi_core::app_data::PARTICIPANT_LIST_COMPONENT,
+    mimi_core::operational_parameters::OPERATIONAL_POLICY_COMPONENT_ID,
+    crate::room_tree::ROLES_LIST_COMPONENT,
+    crate::room_tree::BASE_ROOM_POLICY_COMPONENT,
+];
+
 impl LaneRoomProfile {
     /// The profile with no file: admins add, remove, ban and change roles; members send and may leave; every
     /// participant may add its own further clients; the creator is an admin; external Commits are refused.
@@ -109,10 +118,16 @@ impl LaneRoomProfile {
     }
 
     /// The app data components a lane room's group starts with, as (component id, data): its roles_list, base room
-    /// policy and operational policy. createRoom answers them so the client puts them in its GroupContext, and the hub
-    /// refuses a seed of the room's tree whose GroupContext differs (`seed_check.rs`).
+    /// policy and operational policy, and `app_components` naming those and the participant list the client adds
+    /// (mls-extensions §5: a GroupContext lists every component it holds state for). createRoom answers them so the
+    /// client puts them in its GroupContext, adding to `app_components` any component of its own it puts there too,
+    /// and the hub refuses a seed of the room's tree whose GroupContext differs in policy or list (`seed_check.rs`).
     pub fn components(&self) -> Vec<(u16, Vec<u8>)> {
         vec![
+            (
+                mimi_core::app_components::APP_COMPONENTS,
+                mimi_core::app_components::encode_component_ids(&LANE_ROOM_COMPONENT_IDS),
+            ),
             (
                 crate::room_tree::ROLES_LIST_COMPONENT,
                 mimi_core::room_policy_wire::encode_role_data(&self.room_policy.roles),
@@ -233,3 +248,7 @@ impl Provider {
 #[cfg(test)]
 #[path = "client_lane_rooms_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "client_lane_rooms_app_components_tests.rs"]
+mod app_components_tests;
