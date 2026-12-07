@@ -11,6 +11,13 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
   the store or an operator's read does not stall requests, and `mimihubd enroll` beside a running hub works as before.
   **For operators:** the store is now the database file with `-wal` and `-shm` files beside it, and the file alone is not
   a whole copy. Stop the hub and copy all three, never the file by itself while it runs.
+- `mimihubd`: the hub can snapshot its own store, for a backup that never opens the live file. With
+  `MIMI_SNAPSHOT_DIR` set, every `MIMI_SNAPSHOT_EVERY_SECS` (an hour) a read-only connection of the hub's own runs
+  `VACUUM INTO` to write `<UTC stamp>.db`. The store runs in write-ahead logging, so requests go on while it reads.
+  Beside the copy goes `<UTC stamp>.manifest.json`: how long the read took (`read_ms`), the copy's size, its
+  `PRAGMA integrity_check` and a row count per table, read from the copy. Both are written as `.partial` files and
+  renamed, the manifest last, so a manifest means the snapshot is finished; `.partial` files left by a crash are removed
+  at the next run, and the newest `MIMI_SNAPSHOT_KEEP` (two) are kept. Unset, the hub is unchanged.
 - `mimihubd`: `serde_json` is 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650). `mls-didwebvh` pins it exactly, so the
   workspace takes `mls-didwebvh` from a fork at one revision, the upstream revision with only that pin moved; the
   manifest-purity guard accepts that revision and no other, and has a self-test.

@@ -264,6 +264,21 @@ async fn main() -> anyhow::Result<()> {
         provider = provider.with_event_push()?;
     }
     let shared = Arc::new(Mutex::new(provider));
+    // The hub's own copies of its store, when an operator asks for them: taken in this process, so a backup never opens
+    // the live file.
+    if let Some(snapshots) = mimihubd::snapshot::SnapshotSettings::from_values(
+        resolved["MIMI_SNAPSHOT_DIR"].as_deref(),
+        resolved["MIMI_SNAPSHOT_EVERY_SECS"].as_deref(),
+        resolved["MIMI_SNAPSHOT_KEEP"].as_deref(),
+    )? {
+        eprintln!(
+            "[mimihubd] snapshots of the store under {}, every {} s, keeping {}",
+            snapshots.dir.display(),
+            snapshots.every.as_secs(),
+            snapshots.keep
+        );
+        mimihubd::snapshot::spawn(std::path::PathBuf::from(&db_path), snapshots);
+    }
     if let Some(url) = push_url.as_deref() {
         // The push destination is the operator's own server: its own address allowlist, never the peers'.
         let allow = resolved["MIMI_EVENTS_PUSH_ALLOW"]

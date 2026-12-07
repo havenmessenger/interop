@@ -68,6 +68,7 @@ pub mod role_checks;
 pub mod room_tree;
 mod seed_check;
 pub mod signature;
+pub mod snapshot;
 pub mod store;
 mod store_canonical;
 pub mod submit;

@@ -34,6 +34,9 @@ const KNOWN_KEYS: &[&str] = &[
     "public_base_url",
     "activity_log",
     "last_resort_reuse",
+    "snapshot_dir",
+    "snapshot_every_secs",
+    "snapshot_keep",
     "otlp_endpoint",
     "peer_keys",
     "outbound_allow",
@@ -87,6 +90,12 @@ pub struct ConfigFile {
     /// out once, as protocol-07 §5.2 has key material ("MUST NOT be provided in any other response"). Any other value
     /// stops the start.
     pub last_resort_reuse: Option<String>,
+    /// Where the hub writes snapshots of its store (`snapshot.rs`). Unset means it takes none.
+    pub snapshot_dir: Option<String>,
+    /// Seconds between snapshots; an hour when unset.
+    pub snapshot_every_secs: Option<String>,
+    /// How many finished snapshots are kept; two when unset.
+    pub snapshot_keep: Option<String>,
     /// The OpenTelemetry collector's base URL (see `telemetry.rs`). Unset means no export.
     pub otlp_endpoint: Option<String>,
     pub peer_keys: Option<String>,
@@ -178,6 +187,9 @@ impl ConfigFile {
             "public_base_url" => self.public_base_url.as_ref(),
             "activity_log" => self.activity_log.as_ref(),
             "last_resort_reuse" => self.last_resort_reuse.as_ref(),
+            "snapshot_dir" => self.snapshot_dir.as_ref(),
+            "snapshot_every_secs" => self.snapshot_every_secs.as_ref(),
+            "snapshot_keep" => self.snapshot_keep.as_ref(),
             "otlp_endpoint" => self.otlp_endpoint.as_ref(),
             "peer_keys" => self.peer_keys.as_ref(),
             "outbound_allow" => self.outbound_allow.as_ref(),
@@ -370,6 +382,24 @@ pub fn resolve_all(file: Option<&ConfigFile>) -> Resolved {
     m.insert(
         "MIMI_ACTIVITY_LOG",
         resolve("MIMI_ACTIVITY_LOG", "activity_log", file, None),
+    );
+    // No default: the hub takes no snapshot of its store unless an operator names a directory (`snapshot.rs`).
+    m.insert(
+        "MIMI_SNAPSHOT_DIR",
+        resolve("MIMI_SNAPSHOT_DIR", "snapshot_dir", file, None),
+    );
+    m.insert(
+        "MIMI_SNAPSHOT_EVERY_SECS",
+        resolve(
+            "MIMI_SNAPSHOT_EVERY_SECS",
+            "snapshot_every_secs",
+            file,
+            None,
+        ),
+    );
+    m.insert(
+        "MIMI_SNAPSHOT_KEEP",
+        resolve("MIMI_SNAPSHOT_KEEP", "snapshot_keep", file, None),
     );
     // No default: a last-resort KeyPackage is handed out once unless an operator sets this to `true`.
     m.insert(
