@@ -493,6 +493,24 @@ async fn a_redirect_is_not_followed() {
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
+/// The largest peer answer the hub reads, and later parses, stays at 64 KiB or below; raising it is a deliberate
+/// change to this line.
+const _: () = assert!(MAX_RESPONSE_BYTES <= 64 * 1024);
+
+/// An answer exactly at the cap is read whole; the cap refuses only what is past it.
+#[tokio::test]
+async fn an_answer_at_the_cap_is_read_whole() {
+    let pki = Pki::new();
+    let full = vec![b'x'; MAX_RESPONSE_BYTES];
+    let (addr, _) = server(&pki, PEER, answer("200 OK", "", &full)).await;
+    let client = pki.client(loopback_allowed(), None, resolver(PEER, &[addr]));
+    let response = client.get(&url("/", addr.port())).await.unwrap();
+    assert_eq!(
+        (response.status, response.body.len()),
+        (200, MAX_RESPONSE_BYTES)
+    );
+}
+
 /// An answer larger than the cap is refused, and `Retry-After` is returned as sent.
 #[tokio::test]
 async fn a_large_answer_is_refused_and_retry_after_is_returned() {
