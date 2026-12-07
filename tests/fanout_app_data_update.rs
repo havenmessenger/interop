@@ -31,6 +31,8 @@ fn bytes(hex: &str) -> Vec<u8> {
 fn a_commit_with_app_data_updates_is_read_as_a_fanout_message_and_kept_as_sent() {
     let vectors: Vectors = serde_json::from_str(VECTORS_JSON).unwrap();
     let mut read = 0;
+    let mut batch = Vec::new();
+    let mut each = Vec::new();
     for id in [
         "up-01-participant-list-private-type",
         "up-02-participant-list-app-data-update",
@@ -44,14 +46,21 @@ fn a_commit_with_app_data_updates_is_read_as_a_fanout_message_and_kept_as_sent()
         else {
             panic!("{id} is not a Commit bundle");
         };
+        // The Commit, then its tail: an empty `externalProposals`.
+        let message_and_tail = [proposal_or_commit.clone(), vec![0]].concat();
         let body = [
             1_700_000_000_000u64.to_be_bytes().to_vec(),
-            proposal_or_commit.clone(),
+            message_and_tail.clone(),
         ]
         .concat();
         let fanout = FanoutMessage::decode(&body).unwrap_or_else(|e| panic!("{id}: {e}"));
-        assert_eq!(fanout.message_and_tail, proposal_or_commit, "{id}");
+        assert_eq!(fanout.message_and_tail, message_and_tail, "{id}");
+        batch.extend_from_slice(&body);
+        each.push(fanout);
         read += 1;
     }
     assert_eq!(read, 4);
+    // Read back to back, each Commit ends where its own bytes end, though openmls reads a rewritten copy of the ones
+    // carrying AppDataUpdates: one length taken from the copy would misplace every message after it.
+    assert_eq!(FanoutMessage::decode_batch(&batch).unwrap(), each);
 }

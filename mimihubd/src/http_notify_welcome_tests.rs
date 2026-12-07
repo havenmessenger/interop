@@ -85,7 +85,8 @@ async fn a_notified_welcome_is_queued_for_the_local_user_whose_key_package_it_na
     let body = FanoutMessage {
         protocol: mimi_core::protocol_wire::PROTOCOL_MLS10,
         timestamp: 1,
-        message_and_tail: welcome.clone(),
+        // The Welcome, then its `RatchetTreeOption` (`distributionService`).
+        message_and_tail: [welcome.clone(), vec![4]].concat(),
     }
     .encode()
     .unwrap();

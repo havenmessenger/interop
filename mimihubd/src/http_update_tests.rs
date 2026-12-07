@@ -181,7 +181,8 @@ async fn a_welcome_under_another_ciphersuite_is_refused_with_no_state_change() {
             // The least PartialGroupInfo: no tree, no extensions, an empty signature.
             payload: vec![0, 0, 0],
         },
-        ratchet_tree_option: Vec::new(),
+        // ratchet-tree-options `distributionService`: the members fetch the tree from the hub.
+        ratchet_tree_option: vec![4],
     }
     .encode()
     .unwrap();

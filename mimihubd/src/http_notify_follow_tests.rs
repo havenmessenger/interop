@@ -55,7 +55,7 @@ async fn bob_is_welcomed(router: &Router, p: &SharedProvider) {
     let welcome = FanoutMessage {
         protocol: mimi_core::protocol_wire::PROTOCOL_MLS10,
         timestamp: 1,
-        message_and_tail: welcome_adding(&bobs),
+        message_and_tail: [welcome_adding(&bobs), vec![4]].concat(),
     };
     assert_eq!(notify(router, &welcome).await, StatusCode::CREATED);
 }
@@ -121,7 +121,7 @@ async fn a_welcome_for_nobody_here_makes_no_member() {
     let welcome = FanoutMessage {
         protocol: mimi_core::protocol_wire::PROTOCOL_MLS10,
         timestamp: 1,
-        message_and_tail: welcome_adding(&someone_elses),
+        message_and_tail: [welcome_adding(&someone_elses), vec![4]].concat(),
     };
     assert_eq!(notify(&router, &welcome).await, StatusCode::CREATED);
     assert_eq!(
@@ -132,4 +132,97 @@ async fn a_welcome_for_nobody_here_makes_no_member() {
         .await,
         StatusCode::NOT_FOUND
     );
+}
+
+/// A body of several FanoutMessages, concatenated (§5.5), from the room's hub.
+async fn notify_body(router: &Router, body: Vec<u8>) -> StatusCode {
+    router
+        .clone()
+        .layer(Extension(the_rooms_hub()))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/mimi/pl/notify/{}",
+                    ROOM.replace(':', "%3A").replace('/', "%2F")
+                ))
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+fn concatenated(fanouts: &[FanoutMessage]) -> Vec<u8> {
+    fanouts
+        .iter()
+        .flat_map(|fanout| fanout.encode().unwrap())
+        .collect()
+}
+
+/// Three messages for the room in one body reach Bob, all three, in the body's order, and the body is answered 201.
+/// Revert check: deliver only the body's first message, and Bob gets one.
+#[tokio::test]
+async fn every_message_of_a_batch_is_delivered_in_order() {
+    let (router, p) = app();
+    bob_is_welcomed(&router, &p).await;
+    let (first, second, third) = (
+        real_mls_envelope_bytes(),
+        real_mls_envelope_bytes(),
+        real_mls_envelope_bytes(),
+    );
+    let body = concatenated(&[
+        FanoutMessage::application(2, &first),
+        FanoutMessage::commit(3, &second),
+        FanoutMessage::application(4, &third),
+    ]);
+    assert_eq!(notify_body(&router, body).await, StatusCode::CREATED);
+    assert_eq!(
+        messages(&p, "bob"),
+        [first, second, third],
+        "PLANT-NOTIFY-BATCH: not every message of the batch, in order"
+    );
+}
+
+/// A body whose first message is followed by bytes that are not another one is refused 400, and nothing of it is
+/// delivered. Revert check: deliver what decodes before the garbage, and Bob gets the first message.
+#[tokio::test]
+async fn a_batch_with_garbage_after_a_message_delivers_nothing() {
+    let (router, p) = app();
+    bob_is_welcomed(&router, &p).await;
+    let mut body = FanoutMessage::application(2, &real_mls_envelope_bytes())
+        .encode()
+        .unwrap();
+    body.extend_from_slice(b"\x00\x00\x00\x00\x00\x00\x00\x05garbage after the first message");
+    assert_eq!(
+        notify_body(&router, body).await,
+        StatusCode::BAD_REQUEST,
+        "PLANT-NOTIFY-BATCH-WHOLE: a body with garbage after a message was taken"
+    );
+    assert!(
+        messages(&p, "bob").is_empty(),
+        "PLANT-NOTIFY-BATCH-WHOLE: part of a refused body was delivered"
+    );
+}
+
+/// A Welcome and the room's next message in one body: the Welcome makes Bob a member first, so the message after it
+/// reaches him.
+#[tokio::test]
+async fn a_welcome_then_a_message_in_one_body_reach_the_new_member() {
+    let (router, p) = app();
+    let bobs = real_keypackage_for(b"mimi://havenmessenger.com/u/bob");
+    p.lock()
+        .unwrap()
+        .publish_key_package("bob", &bobs, now_unix())
+        .unwrap();
+    let welcome = FanoutMessage {
+        protocol: mimi_core::protocol_wire::PROTOCOL_MLS10,
+        timestamp: 1,
+        message_and_tail: [welcome_adding(&bobs), vec![4]].concat(),
+    };
+    let message = real_mls_envelope_bytes();
+    let body = concatenated(&[welcome, FanoutMessage::application(2, &message)]);
+    assert_eq!(notify_body(&router, body).await, StatusCode::CREATED);
+    assert_eq!(messages(&p, "bob"), [message]);
 }

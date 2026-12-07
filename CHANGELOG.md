@@ -6,6 +6,11 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`: `/notify` reads a body of several concatenated FanoutMessages (protocol-07 §5.5) and delivers every one,
+  in order. It delivered only the first and answered 201, so the rest of a batch was lost. A body that is not exactly
+  whole FanoutMessages is refused 400 and nothing in it is delivered. `mimi-core`: `FanoutMessage::decode_batch`;
+  `FanoutMessage::decode` now reads each arm's tail by its framing and refuses bytes after it. **A FanoutMessage
+  without the tail its arm selects (an empty `RatchetTreeOption`, a missing `frank` tag) no longer decodes.**
 - `mimihubd`: a member's Commit that adds or removes clients without changing the list may also carry the
   `did_webvh_heads` record, as a did_webvh member's Add of its own device does when it raises the record to the head
   that authorizes the device. Such a Commit was refused as carrying no change. The record stays held to the group

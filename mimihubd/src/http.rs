@@ -666,9 +666,9 @@ fn accept_notify(p: &SharedProvider, source: &VerifiedNotifySource, body: &[u8])
 /// §5.5 wire twin of [`notify`], inbound-receive shape only (see
 /// `mimi_core::protocol_wire`'s module doc on `FanoutMessage`). `POST /notify/{roomId}`: the room is the path
 /// segment, and the peer must be that room's hub (see [`verify_notify_source`]); the source is checked first, so a
-/// request from anyone but the hub is refused whatever its body holds. Confirms the body decodes as a well-formed
-/// `FanoutMessage` (an MLS envelope, not garbage) before handing the SAME opaque bytes the JSON lane would receive to
-/// the identical dedup-by-content-hash store call. Rejecting undecodable bodies with 400, rather than treating them as
+/// request from anyone but the hub is refused whatever its body holds. The body is one `FanoutMessage` or several
+/// concatenated (§5.5), each an MLS envelope with the tail its kind selects; it is read whole before anything is
+/// delivered, and each message's own bytes go to the same dedup-by-content-hash store call the JSON lane uses. Rejecting undecodable bodies with 400, rather than treating them as
 /// valid-but-different content the way `submit_notify` treats any other byte string, keeps the wire lane to the
 /// protocol it speaks. Then `Provider::deliver_followed` (`follower.rs`): a Welcome is queued for each local user whose
 /// published KeyPackage it names, who becomes a member of the room here; anything else is queued for the room's members
@@ -695,30 +695,51 @@ async fn notify_wire(
             return problem.response();
         }
     };
-    let fanout = match mimi_core::protocol_wire::FanoutMessage::decode(&body) {
-        Ok(fanout) => fanout,
+    // The whole body is read before anything is delivered: one FanoutMessage or several concatenated (§5.5), and a body
+    // that is not exactly that is refused, so none of it is delivered.
+    let fanouts = match mimi_core::protocol_wire::FanoutMessage::decode_batch(&body) {
+        Ok(fanouts) => fanouts,
         Err(error) => {
             // The decoder's own words: a field of the message and a codec value, never a URI or a user.
             eprintln!("[mimihubd] notify: refused (not a FanoutMessage: {error})");
             return crate::problem::MALFORMED_REQUEST.response();
         }
     };
-    let outcome = lock(&p).deliver_followed(&source, &room_id, &body, &fanout, now_unix());
-    match outcome {
-        Ok(crate::follower::FollowedDelivery::Delivered(queued)) => {
-            eprintln!("[mimihubd] notify: 201, queued for {queued} member(s) here");
-            StatusCode::CREATED.into_response()
+    let count = fanouts.len();
+    let provider = lock(&p);
+    for (at, fanout) in fanouts.iter().enumerate() {
+        // Each message is delivered, and recorded for its duplicates, on its own bytes, as if it came alone. One that
+        // cannot be delivered stops the body there and is answered as it would be alone; those before it stay
+        // delivered, and are answered as duplicates when the hub sends the body again.
+        let bytes = match fanout.encode() {
+            Ok(bytes) => bytes,
+            Err(_) => return crate::problem::INTERNAL_ERROR.response(),
+        };
+        match provider.deliver_followed(&source, &room_id, &bytes, fanout, now_unix()) {
+            Ok(crate::follower::FollowedDelivery::Delivered(queued)) => {
+                eprintln!(
+                    "[mimihubd] notify: message {}/{count} queued for {queued} member(s) here",
+                    at + 1
+                );
+            }
+            Ok(crate::follower::FollowedDelivery::Duplicate) => {
+                eprintln!(
+                    "[mimihubd] notify: message {}/{count} already delivered",
+                    at + 1
+                );
+            }
+            Ok(crate::follower::FollowedDelivery::NoLocalMember) => {
+                eprintln!(
+                    "[mimihubd] notify: 404 at message {}/{count} (no member of the room here)",
+                    at + 1
+                );
+                return crate::problem::NO_LOCAL_MEMBER.response();
+            }
+            Err(_) => return crate::problem::INTERNAL_ERROR.response(),
         }
-        Ok(crate::follower::FollowedDelivery::Duplicate) => {
-            eprintln!("[mimihubd] notify: 201 (already delivered)");
-            StatusCode::CREATED.into_response()
-        }
-        Ok(crate::follower::FollowedDelivery::NoLocalMember) => {
-            eprintln!("[mimihubd] notify: 404 (no member of the room here)");
-            crate::problem::NO_LOCAL_MEMBER.response()
-        }
-        Err(_) => crate::problem::INTERNAL_ERROR.response(),
     }
+    eprintln!("[mimihubd] notify: 201, {count} message(s)");
+    StatusCode::CREATED.into_response()
 }
 
 #[derive(Deserialize)]
@@ -2286,7 +2307,8 @@ mod tests {
                 // The least PartialGroupInfo: no tree, no extensions, an empty signature.
                 payload: vec![0, 0, 0],
             },
-            ratchet_tree_option: Vec::new(),
+            // ratchet-tree-options `distributionService`: the members fetch the tree from the hub.
+            ratchet_tree_option: vec![4],
         }
         .encode()
         .unwrap()

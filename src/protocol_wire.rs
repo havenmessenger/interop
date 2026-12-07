@@ -34,8 +34,8 @@
 
 use openmls::ciphersuite::signature::SignaturePublicKey;
 use openmls::prelude::{
-    Capabilities, Ciphersuite, Credential, KeyPackageIn, MlsMessageIn, MlsMessageOut,
-    RequiredCapabilitiesExtension, Welcome,
+    Capabilities, Ciphersuite, ContentType, Credential, KeyPackageIn, MlsMessageBodyIn,
+    MlsMessageIn, MlsMessageOut, RequiredCapabilitiesExtension, Welcome,
 };
 use tls_codec::{
     Deserialize as TlsDeserialize, DeserializeBytes, Error as TlsError, Serialize as TlsSerialize,
@@ -1982,12 +1982,12 @@ impl UpdateRoomResponse {
 // one; mls10 is the only value this hub speaks) but is no longer written to or read from the
 // wire.
 //
-// The four `select (message.wire_format)` tail shapes (application/welcome/proposal/commit)
-// are not modeled separately; this reference hub's own `submit_notify` treats the whole body as
-// opaque bytes for dedup-by-content-hash, so decoding only needs to find `message`'s boundary
-// (via `MlsMessageIn`, the same technique used throughout this module), not interpret its
-// contents. A hub building one to send uses the constructors below, one per `select` arm, which
-// write that arm's tail; a body of several concatenated FanoutMessage objects is not decoded here.
+// The four `select (message.wire_format)` tails (application/welcome/proposal/commit) are kept with
+// their message as one opaque blob, since nothing downstream interprets them, but each is sized by
+// its own framing so a message ends where its tail does: that is how a body of several concatenated
+// FanoutMessage objects is read (`decode_batch`). `message`'s boundary is found with `MlsMessageIn`,
+// the same technique used throughout this module. A hub building one to send uses the constructors
+// below, one per `select` arm, which write that arm's tail.
 
 /// §5.5 `FanoutMessage`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2050,42 +2050,178 @@ impl FanoutMessage {
         Ok(out)
     }
 
+    /// One FanoutMessage that is the whole of `bytes`. A body carrying several (§5.5: "The hub can include multiple
+    /// concatenated FanoutMessage objects relevant to the same room") is read with [`Self::decode_batch`]; here bytes
+    /// after the first are refused, never kept as part of its tail.
     pub fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+        let (message, used) = Self::decode_first(bytes)?;
+        if used != bytes.len() {
+            return Err(WireError::Trailing {
+                what: "FanoutMessage",
+                n: bytes.len() - used,
+            });
+        }
+        Ok(message)
+    }
+
+    /// Every FanoutMessage of a body of one or more concatenated ones, in order. The body must be exactly them: a
+    /// message that does not decode, or bytes after the last that are not one, refuses the whole body, so a caller
+    /// delivers all of them or none.
+    pub fn decode_batch(bytes: &[u8]) -> Result<Vec<Self>, WireError> {
+        let mut messages = Vec::new();
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            if messages.len() >= MAX_RUN_ELEMENTS {
+                return Err(WireError::RunBudgetExceeded {
+                    what: "FanoutMessage batch",
+                    detail: format!("more than {MAX_RUN_ELEMENTS} messages"),
+                });
+            }
+            let (message, used) = Self::decode_first(rest)?;
+            messages.push(message);
+            rest = &rest[used..];
+        }
+        if messages.is_empty() {
+            return Err(WireError::Codec {
+                what: "FanoutMessage batch",
+                detail: "empty body".into(),
+            });
+        }
+        Ok(messages)
+    }
+
+    /// The FanoutMessage at the start of `bytes`, and how many bytes it takes: its timestamp, its MLSMessage, and the
+    /// tail its `message.wire_format` selects (§5.5), sized by that tail's own framing.
+    fn decode_first(bytes: &[u8]) -> Result<(Self, usize), WireError> {
         let timestamp = read_u64(&bytes[..bytes.len().min(8)], "timestamp")?;
         let rest = bytes.get(8..).ok_or_else(|| WireError::Codec {
             what: "timestamp",
             detail: "truncated".into(),
         })?;
         let protocol = PROTOCOL_MLS10;
-        // Confirm `message` at least parses as a real MLS envelope (a garbage body must not be
-        // silently accepted as opaque bytes), then keep everything from here on as one blob.
-        // `MlsMessageIn::tls_deserialize` can PANIC (not just Err) on certain malformed
-        // nested-length-prefix input -- the same tls_codec-internal panic risk as the other
-        // peer-controlled MLSMessage sites in this file. catch_unwind turns a hostile/malformed
-        // `message` into a decode error instead of an unhandled panic in the request task.
+        // Confirm `message` parses as a real MLS envelope, and find where it ends. `MlsMessageIn::tls_deserialize` can
+        // PANIC (not just Err) on certain malformed nested-length-prefix input -- the same tls_codec-internal panic risk
+        // as the other peer-controlled MLSMessage sites in this file. catch_unwind turns a hostile/malformed `message`
+        // into a decode error instead of an unhandled panic in the request task.
         //
         // A Commit or proposal carrying AppDataUpdates (how a protocol-07 room changes its participant list and policy) is
-        // checked as its rewritten copy, which the pinned openmls can read (`commit_wire::normalize_app_data_updates`);
-        // the bytes kept are the ones sent.
-        let rewritten = crate::commit_wire::normalize_app_data_updates(rest)
+        // read as its rewritten copy, which the pinned openmls can read (`commit_wire::normalize_app_data_updates`); its
+        // length in the bytes sent is the copy's less the rewrite's difference, and the bytes kept are the ones sent.
+        let normalized = crate::commit_wire::normalize_app_data_updates(rest)
             .ok()
-            .flatten()
-            .map(|normalized| normalized.bytes);
-        let checked = rewritten.as_deref().unwrap_or(rest);
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            .flatten();
+        let (checked, delta) = normalized.as_ref().map_or((rest, 0), |normalized| {
+            (normalized.bytes.as_slice(), normalized.delta)
+        });
+        let (parsed, read) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut c: &[u8] = checked;
-            MlsMessageIn::tls_deserialize(&mut c)
+            MlsMessageIn::tls_deserialize(&mut c).map(|message| (message, checked.len() - c.len()))
         }))
         .map_err(|_| WireError::Codec {
             what: "message",
             detail: "malformed MLSMessage (decoder panicked)".into(),
         })?
         .map_err(|e| WireError::MlsMessage(format!("{e:?}")))?;
-        Ok(Self {
-            protocol,
-            timestamp,
-            message_and_tail: rest.to_vec(),
-        })
+        let message_len = isize::try_from(read)
+            .ok()
+            .and_then(|read| usize::try_from(read - delta).ok())
+            .filter(|len| *len <= rest.len())
+            .ok_or_else(|| WireError::Codec {
+                what: "message",
+                detail: "its length does not fit the body".into(),
+            })?;
+        let tail = &rest[message_len..];
+        let tail_len = match parsed.extract() {
+            MlsMessageBodyIn::Welcome(_) => ratchet_tree_option_len(tail)?,
+            MlsMessageBodyIn::PublicMessage(message) => content_tail_len(message.content_type(), tail)?,
+            MlsMessageBodyIn::PrivateMessage(message) => content_tail_len(message.content_type(), tail)?,
+            _ => {
+                return Err(WireError::Codec {
+                    what: "message",
+                    detail: "a FanoutMessage carries an application message, a proposal, a commit or a Welcome".into(),
+                })
+            }
+        };
+        let used = message_len + tail_len;
+        Ok((
+            Self {
+                protocol,
+                timestamp,
+                message_and_tail: rest[..used].to_vec(),
+            },
+            8 + used,
+        ))
+    }
+}
+
+/// The length of a variable-length vector (`<V>`) at the start of `bytes`, its length prefix included.
+fn vl_len(bytes: &[u8], what: &'static str) -> Result<usize, WireError> {
+    let mut rest = bytes;
+    VLBytes::tls_deserialize(&mut rest).map_err(|e| codec_err(what, e))?;
+    Ok(bytes.len() - rest.len())
+}
+
+/// The length of the tail a FanoutMessage's MLSMessage of `content_type` selects (§5.5): an application message's
+/// `optional Frank frank`, a proposal's `moreProposals<V>`, a commit's `externalProposals<V>`.
+fn content_tail_len(content_type: ContentType, tail: &[u8]) -> Result<usize, WireError> {
+    match content_type {
+        ContentType::Application => optional_frank_len(tail),
+        ContentType::Proposal => vl_len(tail, "moreProposals"),
+        ContentType::Commit => vl_len(tail, "externalProposals"),
+    }
+}
+
+/// The length of an `optional Frank` at the start of `bytes`: a presence tag, then the `Frank` when present (§5.4.1).
+fn optional_frank_len(bytes: &[u8]) -> Result<usize, WireError> {
+    match bytes.first() {
+        Some(0) => Ok(1),
+        Some(1) => Ok(1 + frank_len(&bytes[1..])?),
+        Some(other) => Err(WireError::Codec {
+            what: "frank presence tag",
+            detail: format!("expected 0 or 1, got {other}"),
+        }),
+        None => Err(WireError::Codec {
+            what: "frank presence tag",
+            detail: "truncated".into(),
+        }),
+    }
+}
+
+/// `Frank.server_frank`'s fixed length.
+const FRANK_SERVER_FRANK_LEN: usize = 32;
+
+/// The length of a `Frank` at the start of `bytes`: `server_frank[32]`, a `CipherSuite`, and
+/// `franking_integrity_signature<V>`.
+fn frank_len(bytes: &[u8]) -> Result<usize, WireError> {
+    let fixed = FRANK_SERVER_FRANK_LEN + 2;
+    let signature = bytes.get(fixed..).ok_or_else(|| WireError::Codec {
+        what: "frank",
+        detail: "truncated".into(),
+    })?;
+    Ok(fixed + vl_len(signature, "franking_integrity_signature")?)
+}
+
+/// ratchet-tree-options `RatchetTreeRepresentation`: `full`, `httpsUrl`, `outOfBand`, `distributionService`.
+const RATCHET_TREE_FULL: u8 = 1;
+const RATCHET_TREE_HTTPS_URL: u8 = 2;
+const RATCHET_TREE_OUT_OF_BAND: u8 = 3;
+const RATCHET_TREE_DISTRIBUTION_SERVICE: u8 = 4;
+
+/// The length of a `RatchetTreeOption` (draft-ietf-mls-ratchet-tree-options §3) at the start of `bytes`: its
+/// representation, then the tree (`full`) or the URL (`httpsUrl`) as a `<V>` vector, or nothing.
+fn ratchet_tree_option_len(bytes: &[u8]) -> Result<usize, WireError> {
+    match bytes.first() {
+        Some(&RATCHET_TREE_FULL) => Ok(1 + vl_len(&bytes[1..], "ratchet_tree")?),
+        Some(&RATCHET_TREE_HTTPS_URL) => Ok(1 + vl_len(&bytes[1..], "ratchet_tree_url")?),
+        Some(&RATCHET_TREE_OUT_OF_BAND | &RATCHET_TREE_DISTRIBUTION_SERVICE) => Ok(1),
+        Some(other) => Err(WireError::Codec {
+            what: "RatchetTreeOption.representation",
+            detail: format!("unknown representation {other}"),
+        }),
+        None => Err(WireError::Codec {
+            what: "RatchetTreeOption",
+            detail: "truncated".into(),
+        }),
     }
 }
 
@@ -4208,16 +4344,18 @@ mod tests {
         // Note: the draft's literal §5.5 struct starts directly with `uint64
         // timestamp` -- hand-construct the expected bytes independently of `.encode()` to prove
         // there is no leading Protocol byte, not just that encode/decode agree with each other.
+        // An application message's tail is its `optional Frank frank`, here absent: the presence tag 0.
         let (msg, _, _) = real_application_message();
         let mls_bytes = msg.tls_serialize_detached().unwrap();
         let fm = FanoutMessage {
             protocol: PROTOCOL_MLS10,
             timestamp: 0x0102030405060708,
-            message_and_tail: mls_bytes.clone(),
+            message_and_tail: [&mls_bytes[..], &[0]].concat(),
         };
         let encoded = fm.encode().unwrap();
         let mut want = 0x0102030405060708u64.to_be_bytes().to_vec();
         want.extend_from_slice(&mls_bytes);
+        want.push(0);
         assert_eq!(tohex(&encoded), tohex(&want), "hand-computed KAT mismatch");
         let decoded = FanoutMessage::decode(&encoded).unwrap();
         assert_eq!(decoded, fm);

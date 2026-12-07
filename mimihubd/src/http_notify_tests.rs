@@ -52,11 +52,18 @@ fn body() -> Vec<u8> {
     .clone()
 }
 
-fn fanout(message_and_tail: Vec<u8>) -> Vec<u8> {
+/// `message` as a FanoutMessage body, with the tail its arm selects (§5.5): a Welcome's `RatchetTreeOption`
+/// (`distributionService`), or an empty tail (an absent `frank`, no `moreProposals` or `externalProposals`).
+fn fanout(message: Vec<u8>) -> Vec<u8> {
+    let tail = if message.get(2..4) == Some(&[0x00, 0x03]) {
+        4
+    } else {
+        0
+    };
     FanoutMessage {
         protocol: mimi_core::protocol_wire::PROTOCOL_MLS10,
         timestamp: 1,
-        message_and_tail,
+        message_and_tail: [message, vec![tail]].concat(),
     }
     .encode()
     .unwrap()

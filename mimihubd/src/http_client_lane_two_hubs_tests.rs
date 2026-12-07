@@ -135,7 +135,8 @@ async fn a_user_of_another_hub_is_welcomed_and_reads_the_room_through_their_lane
             // The least PartialGroupInfo: no tree, no extensions, an empty signature.
             payload: vec![0, 0, 0],
         },
-        ratchet_tree_option: Vec::new(),
+        // ratchet-tree-options `distributionService`: the members fetch the tree from the hub.
+        ratchet_tree_option: vec![4],
     }
     .encode()
     .unwrap();

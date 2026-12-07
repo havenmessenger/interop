@@ -50,3 +50,102 @@ fn a_welcome_is_wrapped_and_followed_by_its_tree_option() {
     let fanout = FanoutMessage::welcome(3, b"WELCOME", b"\x01TREE");
     assert_eq!(fanout.message_and_tail, b"\x00\x01\x00\x03WELCOME\x01TREE");
 }
+
+/// A Commit, a proposal with its `moreProposals`, and a Welcome with a full tree, each as a hub builds it.
+fn three_fanouts() -> Vec<FanoutMessage> {
+    let added = crate::test_fixtures::add_commit();
+    let (proposal, _) = public_proposal_and_commit_with_standard_update();
+    let more = unhex(&public_remove_proposal());
+    let tree = [&[1u8][..], &[3], b"abc"].concat();
+    vec![
+        FanoutMessage::commit(1, &added.commit),
+        FanoutMessage::proposal(2, &unhex(&proposal), &[more]).unwrap(),
+        FanoutMessage::welcome(3, &added.welcome, &tree),
+    ]
+}
+
+fn concatenated(fanouts: &[FanoutMessage]) -> Vec<u8> {
+    fanouts
+        .iter()
+        .flat_map(|fanout| fanout.encode().unwrap())
+        .collect()
+}
+
+/// Several FanoutMessages concatenated in one body (§5.5) are each read, in order, each with exactly its own tail.
+/// Revert check: keep everything after the first message as its tail, and the batch reads as one.
+#[test]
+fn concatenated_fanout_messages_are_read_in_order() {
+    let fanouts = three_fanouts();
+    assert_eq!(
+        FanoutMessage::decode_batch(&concatenated(&fanouts)).unwrap(),
+        fanouts,
+        "PLANT-FANOUT-BATCH"
+    );
+    // One message alone is a batch of one, and `decode` reads it.
+    let one = fanouts[0].encode().unwrap();
+    assert_eq!(
+        FanoutMessage::decode_batch(&one).unwrap(),
+        vec![fanouts[0].clone()]
+    );
+    assert_eq!(FanoutMessage::decode(&one).unwrap(), fanouts[0]);
+}
+
+/// Bytes after a message that are not another whole FanoutMessage refuse the body, so a caller delivers none of it; a
+/// single message followed by anything is refused by `decode` too, never kept as its tail. Revert check: stop at the
+/// first message, and the garbage is accepted.
+#[test]
+fn bytes_after_a_message_that_are_not_one_refuse_the_body() {
+    let fanouts = three_fanouts();
+    let mut body = fanouts[0].encode().unwrap();
+    body.extend_from_slice(b"\x00\x00\x00\x00\x00\x00\x00\x09garbage");
+    assert!(
+        FanoutMessage::decode_batch(&body).is_err(),
+        "PLANT-FANOUT-TRAILING: garbage after the first message was accepted"
+    );
+    assert!(matches!(
+        FanoutMessage::decode(&body),
+        Err(WireError::Trailing { .. })
+            | Err(WireError::MlsMessage(_))
+            | Err(WireError::Codec { .. })
+    ));
+    // A truncated last message refuses the whole body as well.
+    let whole = concatenated(&fanouts);
+    assert!(FanoutMessage::decode_batch(&whole[..whole.len() - 1]).is_err());
+    assert!(FanoutMessage::decode_batch(&[]).is_err());
+}
+
+/// A Welcome's `RatchetTreeOption` ends where its representation says: a `<V>` tree or URL, or nothing. An unknown
+/// representation refuses the message.
+#[test]
+fn each_ratchet_tree_representation_has_its_own_length() {
+    let added = crate::test_fixtures::add_commit();
+    let commit = FanoutMessage::commit(9, &added.commit);
+    for option in [
+        [&[1u8][..], &[2], b"ab"].concat(),
+        [&[2u8][..], &[5], b"https"].concat(),
+        vec![3],
+        vec![4],
+    ] {
+        let welcome = FanoutMessage::welcome(8, &added.welcome, &option);
+        let read =
+            FanoutMessage::decode_batch(&concatenated(&[welcome.clone(), commit.clone()])).unwrap();
+        assert_eq!(read, vec![welcome, commit.clone()], "option {option:?}");
+    }
+    let unknown = FanoutMessage::welcome(8, &added.welcome, &[9]);
+    assert!(FanoutMessage::decode(&unknown.encode().unwrap()).is_err());
+}
+
+/// An application message's `optional Frank`: absent is the tag alone; present is the tag, `server_frank[32]`, a
+/// `CipherSuite` and the signature `<V>`; one cut short is refused.
+#[test]
+fn an_optional_frank_is_sized_by_its_fields() {
+    assert_eq!(optional_frank_len(&[0, 0xAA]).unwrap(), 1);
+    let frank = [&[1u8][..], &[0x11; 32], &[0x00, 0x01], &[3], b"sig"].concat();
+    assert_eq!(
+        optional_frank_len(&[&frank[..], b"next"].concat()).unwrap(),
+        frank.len()
+    );
+    assert!(optional_frank_len(&frank[..frank.len() - 1]).is_err());
+    assert!(optional_frank_len(&[2]).is_err());
+    assert!(optional_frank_len(&[]).is_err());
+}

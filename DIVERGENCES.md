@@ -145,7 +145,8 @@ Not built yet:
   cannot tell which user a list index or a leaf is. mimid's follower does the same, until an explicit leave.
 - **Our own users' requests to another hub**: this provider does not relay its users' `update` or `submitMessage` to
   the hub of a room hosted elsewhere.
-- **Several FanoutMessages in one `notify` body**: §5.5 allows them; this hub sends one per request and reads one.
+- **Several FanoutMessages in one `notify` body**: §5.5 allows them. This hub sends one per request; it reads a body
+  of several (below).
 
 `submitMessage` checks the sender first (`authorize_sender`: an active, unremoved participant whose role may send).
 The JSON compatibility lane's `submit_message` is the older unauthenticated path (`?recipient=` takes any opaque
@@ -639,7 +640,15 @@ proposal) is queued for the room's members here (DIV-5). For a room with no memb
 the RFC 9457 problem `no-local-member` ([docs/problems.md](docs/problems.md#no-local-member)) rather than answered 201
 and delivered to nobody, and the sender should drop the delivery rather than retry it. The refusal is decided before
 the dedup ledger records the body, so a resend of a refused message is refused again; §5.5's "MUST return 201" for a
-duplicate covers a duplicate of what was accepted. The JSON compatibility lane `/mimi/v1/notify` still records any body it is sent and
+duplicate covers a duplicate of what was accepted.
+
+A `/notify` body may carry several FanoutMessages, concatenated (§5.5). Each ends where the tail its message selects
+ends (an application message's `optional Frank`, a proposal's `moreProposals`, a commit's `externalProposals`, a
+Welcome's `RatchetTreeOption`), so the hub reads them all before it delivers any: a body that is not exactly whole
+FanoutMessages is refused `400` and nothing in it is delivered. The messages are then delivered in order, each on its
+own bytes as if sent alone. A message that cannot be delivered (a room with no member here) stops the body there and is
+answered as it would be alone; the ones before it stay delivered, and are answered as duplicates when the hub sends the
+body again, so a resend loses and repeats nothing. The JSON compatibility lane `/mimi/v1/notify` still records any body it is sent and
 answers 201; it delivers nothing.
 
 - **What this does not bind.** The check says which names a certificate carries. It does not say
