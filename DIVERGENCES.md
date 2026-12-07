@@ -227,6 +227,10 @@ design), plus the receiver-side verification the draft describes. The implementa
 compute or verify `server_frank`; `SubmitMessageResponse` therefore omits `frank`, and `reportAbuse`
 rejects attached `AbusiveMessage` values rather than accepting them unverified.
 
+A frank another hub returns is read: when the lane relays a user's message to the hub of a room on another provider
+and that hub answers `success` with a `Frank`, the answer decodes, the frank is kept as sent and not verified, and the
+user is told the message was accepted.
+
 ## DIV-10 - CLOSED for room updates by Commit; four operations have no wire route of their own
 
 `update` (§5.3) applies a Commit carrying participant-list changes, room-policy changes, or both (one change per

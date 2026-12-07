@@ -6,6 +6,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimi-core`: `SubmitMessageResponse::Accepted` carries `frank: Option<Frank>`, and a success with a frank
+  (protocol-07 §5.4: `server_frank[32]`, a `CipherSuite`, `franking_integrity_signature<V>`) decodes; it was refused, so
+  the lane answered 502 for a message a franking hub had accepted. The frank is kept as sent, not verified (DIV-9).
+  **Breaking for a caller that builds or matches `Accepted` with its fields.**
 - `mimihubd`: `/notify` reads a body of several concatenated FanoutMessages (protocol-07 §5.5) and delivers every one,
   in order. It delivered only the first and answered 201, so the rest of a batch was lost. A body that is not exactly
   whole FanoutMessages is refused 400 and nothing in it is delivered. `mimi-core`: `FanoutMessage::decode_batch`;

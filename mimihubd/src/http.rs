@@ -583,6 +583,7 @@ async fn submit_message_wire(
         match g.accept_application_message(&room_id, sending_uri, &req.app_message, now_unix()) {
             crate::submit::Acceptance::Accepted => SubmitMessageResponse::Accepted {
                 accepted_timestamp: now_unix_millis(),
+                frank: None,
             },
             crate::submit::Acceptance::Refused
             | crate::submit::Acceptance::WrongGroup

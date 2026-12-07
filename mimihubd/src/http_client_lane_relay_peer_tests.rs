@@ -47,12 +47,29 @@ async fn lane_and_peer(test: &str) -> (Lane, Arc<Mutex<Vec<Seen>>>) {
             );
             return answer("200 OK", "", body.as_bytes());
         }
+        // A room whose hub franks: success carries a Frank (§5.4).
+        if head.starts_with("POST /v1/submitMessage/") && head.contains("franked") {
+            return answer(
+                "200 OK",
+                "",
+                &SubmitMessageResponse::Accepted {
+                    accepted_timestamp: 1,
+                    frank: Some(mimi_core::protocol_wire::Frank {
+                        server_frank: [0x22; 32],
+                        franking_signature_ciphersuite: 0x0001,
+                        franking_integrity_signature: b"the hub's signature".to_vec(),
+                    }),
+                }
+                .encode(),
+            );
+        }
         if head.starts_with("POST /v1/submitMessage/") {
             return answer(
                 "200 OK",
                 "",
                 &SubmitMessageResponse::Accepted {
                     accepted_timestamp: 1,
+                    frank: None,
                 }
                 .encode(),
             );
@@ -253,4 +270,23 @@ async fn consent_sent_to_another_provider_is_taken_on_its_202() {
         (entry.requester_uri.as_str(), entry.target_uri.as_str()),
         (ALICE, PAT)
     );
+}
+
+/// A message into a room on a hub that franks: the hub answers success with a Frank, and the lane's answer is success,
+/// as for a hub that does not frank. Revert check: refuse a success that carries a frank, and the lane answers 502.
+#[tokio::test]
+async fn a_message_accepted_with_a_frank_is_answered_as_accepted() {
+    let (l, seen) = lane_and_peer("relay-peer-frank").await;
+    let body = serde_json::json!({
+        "room": "mimi://peer.example/r/franked",
+        "message": STANDARD.encode(b"opaque PrivateMessage bytes"),
+    })
+    .to_string();
+    let (status, answer) = call(&l.router, signed(&l.key, "submitMessage", ALICE, &body)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "PLANT-FRANK-RELAY: a franked success was not the lane's success: {answer}"
+    );
+    assert_eq!(posted(&seen.lock().unwrap(), "submitMessage").len(), 1);
 }

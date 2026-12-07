@@ -450,27 +450,85 @@ impl SubmitResponseCode {
     }
 }
 
-/// §5.4 `SubmitMessageResponse`. `frank` (server_frank framing, §5.4.1) is deferred: it is not yet
-/// built in mimihubd's v1 store-and-forward. The struct still requires the `optional Frank frank`
-/// presence tag after `accepted_timestamp` even when absent -- TLS presentation-language
-/// `optional<T>` is a 1-byte tag (0/1) followed by the value only if present; omitting the tag
-/// entirely is not additive framing, it desyncs a strict decoder. Building the real frank value is
-/// additive (encode 1 then the `Frank` bytes) once §5.4.1 lands; the tag itself is not.
+/// §5.4 `Frank`: what a hub that franks returns with an accepted message, `server_frank[32]`, the
+/// `CipherSuite` of the franking signature, and `franking_integrity_signature<V>`. Read and kept as
+/// sent; nothing here verifies the signature or makes a frank (DIVERGENCES DIV-9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frank {
+    pub server_frank: [u8; 32],
+    pub franking_signature_ciphersuite: u16,
+    pub franking_integrity_signature: Vec<u8>,
+}
+
+impl Frank {
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), WireError> {
+        out.extend_from_slice(&self.server_frank);
+        out.extend_from_slice(&self.franking_signature_ciphersuite.to_be_bytes());
+        VLBytes::new(self.franking_integrity_signature.clone())
+            .tls_serialize(out)
+            .map_err(|e| codec_err("franking_integrity_signature", e))?;
+        Ok(())
+    }
+
+    /// A `Frank` that is the whole of `bytes`.
+    pub fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+        let used = frank_len(bytes)?;
+        if used != bytes.len() {
+            return Err(WireError::Trailing {
+                what: "Frank",
+                n: bytes.len() - used,
+            });
+        }
+        let mut server_frank = [0u8; FRANK_SERVER_FRANK_LEN];
+        server_frank.copy_from_slice(&bytes[..FRANK_SERVER_FRANK_LEN]);
+        let suite = &bytes[FRANK_SERVER_FRANK_LEN..FRANK_SERVER_FRANK_LEN + 2];
+        let mut signature = &bytes[FRANK_SERVER_FRANK_LEN + 2..];
+        let franking_integrity_signature = VLBytes::tls_deserialize(&mut signature)
+            .map_err(|e| codec_err("franking_integrity_signature", e))?
+            .as_slice()
+            .to_vec();
+        Ok(Self {
+            server_frank,
+            franking_signature_ciphersuite: u16::from_be_bytes([suite[0], suite[1]]),
+            franking_integrity_signature,
+        })
+    }
+}
+
+/// §5.4 `SubmitMessageResponse`. `success` is `accepted_timestamp` then `optional Frank frank`: a 1-byte presence tag,
+/// then the `Frank` when present. This hub makes no frank and answers with the tag 0 (DIVERGENCES DIV-9); a frank a
+/// peer's hub returns is read and kept as sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmitMessageResponse {
-    Accepted { accepted_timestamp: u64 },
+    Accepted {
+        accepted_timestamp: u64,
+        frank: Option<Frank>,
+    },
     NotAllowed,
-    EpochTooOld { current_epoch: u64 },
+    EpochTooOld {
+        current_epoch: u64,
+    },
 }
 
 impl SubmitMessageResponse {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![PROTOCOL_MLS10];
         match self {
-            Self::Accepted { accepted_timestamp } => {
+            Self::Accepted {
+                accepted_timestamp,
+                frank,
+            } => {
                 out.push(SubmitResponseCode::Accepted.to_u8());
                 out.extend_from_slice(&accepted_timestamp.to_be_bytes());
-                out.push(0); // optional Frank frank: absent (see the type doc)
+                match frank {
+                    None => out.push(0),
+                    Some(frank) => {
+                        out.push(1);
+                        frank
+                            .encode(&mut out)
+                            .expect("a Frank's signature fits a <V> vector");
+                    }
+                }
             }
             Self::NotAllowed => {
                 out.push(SubmitResponseCode::NotAllowed.to_u8());
@@ -506,7 +564,7 @@ impl SubmitMessageResponse {
                     what: "frank presence tag",
                     detail: "truncated".into(),
                 })?;
-                match frank_tag {
+                let frank = match frank_tag {
                     0 => {
                         if !tail.is_empty() {
                             return Err(WireError::Trailing {
@@ -514,24 +572,19 @@ impl SubmitMessageResponse {
                                 n: tail.len(),
                             });
                         }
+                        None
                     }
-                    1 => {
-                        // Frank decode isn't built (see the type doc) -- a peer that actually
-                        // franks a response is a real case we can't yet parse, not garbage.
-                        return Err(WireError::Codec {
-                            what: "frank",
-                            detail: "server_frank framing (§5.4.1) is not yet decodable".into(),
-                        });
-                    }
+                    1 => Some(Frank::decode(tail)?),
                     other => {
                         return Err(WireError::Codec {
                             what: "frank presence tag",
                             detail: format!("expected 0 or 1, got {other}"),
                         })
                     }
-                }
+                };
                 Ok(Self::Accepted {
                     accepted_timestamp: ts,
+                    frank,
                 })
             }
             SubmitResponseCode::NotAllowed => {
@@ -2670,6 +2723,10 @@ mod key_material_tests;
 mod fanout_tests;
 
 #[cfg(test)]
+#[path = "protocol_wire_frank_tests.rs"]
+mod frank_tests;
+
+#[cfg(test)]
 #[path = "protocol_wire_handshake_bundle_tests.rs"]
 mod handshake_bundle_wire_tests;
 
@@ -3237,6 +3294,7 @@ mod tests {
     fn submit_response_kat_accepted() {
         let r = SubmitMessageResponse::Accepted {
             accepted_timestamp: 0x0102030405060708,
+            frank: None,
         };
         let encoded = r.encode();
         // mls10(01) accepted(00) u64 BE(0102030405060708) optional-Frank-absent(00)
