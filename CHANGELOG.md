@@ -6,6 +6,12 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mimihubd`: in a room whose tree the hub keeps, a member's Commit that adds or removes clients and changes no list is
+  taken when each client is allowed: a further client of the committer's own user with `canAddOwnClient`, its own
+  client removed with `canRemoveOwnClient`, another participant's with `canKick` (room-policy-04 §8.1.1-§8.1.2). Such a
+  Commit was refused as carrying no change, so none of these could be made. Refusals are named: `not-own-client`,
+  `no-add-own-client`, and `no-change-untracked` for a room whose tree the hub does not keep. DIVERGENCES DIV-25 is
+  closed: it said such an Add was taken without a role check, and none was taken.
 - `mimi-core`: a room policy's role 0 may hold `canOpenJoin`; it was refused with any capability. `canOpenJoin` on any
   other role is refused, and role 0 holds no other capability. A role keeps its `maximum_participants` and
   `maximum_active_participants` constraints, read and written by the `RoleData` codec and kept in a policy's JSON (a

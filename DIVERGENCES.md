@@ -539,11 +539,10 @@ Commit. A change to another user needs the capability its transition needs (`can
 `authorized_role_changes`. Those capabilities exclude the holder itself, so a proposer's own leaving needs
 `canRemoveSelf` and an entry from its role to 0. Any other change to the proposer's own role is `canChangeOwnRole`,
 which works through the Preauthorized users component this hub does not read yet: such a change is refused until that
-is built. In a tracked room a Remove with no participant-list change is checked against the tree: it removes the
-proposer's own client (`canRemoveOwnClient`) or is a kick (`canKick`), and no client's new leaf names another user
-(`mimihubd/src/list_leaves.rs`). Not checked yet: the participant-count constraints, except on an open join (DIV-26),
-and who may add a further client
-of a listed user outside an external Commit (DIV-25). An untracked room's Commit sender is a leaf index the hub cannot map to
+is built. In a tracked room an Add or a Remove with no participant-list change is checked against the tree: an added
+client of a listed user is the committer's own (`canAddOwnClient`), a removed one is the proposer's own
+(`canRemoveOwnClient`) or a kick (`canKick`), and no client's new leaf names another user (`mimihubd/src/list_leaves.rs`,
+DIV-25). Not checked yet: the participant-count constraints, except on an open join (DIV-26). An untracked room's Commit sender is a leaf index the hub cannot map to
 a member: by default its changes that need a proposer are taken only in the Commit that gives the hub the tree, whose
 committer is the GroupInfo's signer (DIV-10); on `untracked_rooms = "accept"` none of this is checked.
 
@@ -882,21 +881,30 @@ A user renamed in its log (same SCID, new URI) therefore leaves the room and joi
 reference implementation's hub refuses the same change (any Update or update path that changes a leaf's user). All of this is read in one module, `mimihubd/src/credential.rs`, so
 a further credential type is added there.
 
-## DIV-25 - a further client of a listed user is added without a role check
+## DIV-25 - CLOSED: a client added or removed without a list change is judged by its user's capabilities
 
-room-policy-04 §8.1.1 authorizes the addition of a client in two ways. `canAddParticipant`: "When the participant list
-addition for the target role is authorized, the holder is also authorized to add any MLS clients matching the added
-user", so it covers clients of a user the same Commit lists. `canAddOwnClient`: the holder "can add its own client (via
-an external commit or external proposal); and can add other clients that share the same user identity (via Add
-proposals) if the holder's client is already a member of the corresponding MLS group". No capability lets a member add
-a client of another user who is already listed.
+room-policy-04 §8.1.1 and §8.1.2 let a member change the room's clients without changing its participant list.
+`canAddOwnClient`: the holder "can add its own client (via an external commit or external proposal); and can add other
+clients that share the same user identity (via Add proposals) if the holder's client is already a member of the
+corresponding MLS group". `canRemoveOwnClient`: the holder "can propose to remove its own client using an MLS Remove or
+SelfRemove proposal without changing the Participant list". `canKick`: the holder "can propose removal of another
+participant's clients, without changing the Participant List". No capability lets a member add a client of another
+user who is already listed.
 
-The hub checks the external Commit (DIV-1: a listed joiner's role must hold `canAddOwnClient`). For a member's Commit
-whose Adds change no participant list, it checks only that each added client is a client of a user listed after the
-Commit (`mimihubd/src/list_leaves.rs`); role checks run on participant-list changes (`role_checks.rs`). So such a
-Commit is accepted whether or not the committer's role holds `canAddOwnClient`, and whether or not the client it adds
-is of the committer's own user. A client that follows the policy adds only a client of its own user, where its role
-holds `canAddOwnClient`; a hub that enforces it refuses the others, and this one does not yet.
+In a room whose tree the hub keeps, a member's Commit that adds or removes clients and changes no list, no policy and
+no metadata is taken when every client in it is allowed (`mimihubd/src/list_leaves.rs`):
+
+- an added client of a user listed before the Commit is the committer's own user's, and that user's role holds
+  `canAddOwnClient` (refused `not-own-client` or `no-add-own-client`); a client of a user the same Commit lists is
+  authorized with that addition (`canAddParticipant`, or an open or external join, DIV-1 and DIV-26);
+- a removed client of a user who stays listed is the proposer's own, with `canRemoveOwnClient`, or the proposer's role
+  holds `canKick`.
+
+One client not allowed refuses the whole Commit. A room without roles checks only that an added or removed client is
+the committer's or proposer's own.
+
+What remains: in a room whose tree the hub does not keep, nothing names the committer, so such a Commit is refused
+(`no-change-untracked`) rather than taken unchecked.
 
 The neutral lane profile (`client_lane_rooms.rs`) gives `canAddOwnClient` to its admin and member roles, so in a room
 the client lane creates a participant's second device joins by its user's Add. A room created before that keeps the
