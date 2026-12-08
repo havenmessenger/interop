@@ -97,6 +97,47 @@ fn a_provider_request_covers_from() {
     assert!(verifies(&key, &base, get(&headers, "signature"), "mimi"));
 }
 
+/// A request under another service's label and tag covers the same three components, with the method upper-cased and
+/// an empty body digested; it verifies over the base string that service rebuilds, and is not the lane's signature.
+#[test]
+fn a_request_signs_under_the_label_and_tag_it_names() {
+    let key = SigningKey::from_seed(&[3u8; 32], "k-3").unwrap();
+    let target = "https://svc.example:8461/v1/fleets";
+    let headers = key.sign_request(
+        &RequestProfile {
+            label: "prov",
+            tag: "svc-tag",
+        },
+        "get",
+        target,
+        b"",
+        42,
+        "n3",
+    );
+    assert_eq!(
+        headers.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        ["content-digest", "signature-input", "signature"]
+    );
+    assert_eq!(get(&headers, "content-digest"), content_digest(b""));
+    let params = get(&headers, "signature-input")
+        .strip_prefix("prov=")
+        .unwrap();
+    assert_eq!(
+        params,
+        r#"("@method" "@target-uri" "content-digest");created=42;nonce="n3";keyid="k-3";tag="svc-tag""#
+    );
+    let base = format!(
+        "\"@method\": GET\n\"@target-uri\": {target}\n\"content-digest\": {}\n\"@signature-params\": {params}",
+        content_digest(b"")
+    );
+    assert!(verifies(&key, &base, get(&headers, "signature"), "prov"));
+    let lane = key.sign_lane(target, b"", &Acting::Provider, 42, "n3");
+    assert_ne!(
+        get(&lane, "signature"),
+        get(&headers, "signature").replacen("prov=", "lane=", 1)
+    );
+}
+
 /// A key needs 32 seed bytes and a plain key id; a nonce is fresh each time.
 #[test]
 fn keys_and_nonces() {

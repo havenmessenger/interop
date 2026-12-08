@@ -30,6 +30,22 @@ pub const LANE_USER_COMPONENTS: &[&str] = &[
 pub const LANE_PROVIDER_TAG: &str = "mimi-client-lane-provider";
 pub const LANE_PROVIDER_COMPONENTS: &[&str] = &["@method", "@target-uri", "content-digest"];
 
+/// A request that covers `@method`, `@target-uri` and `content-digest`: the signature label it goes under and the tag
+/// it carries. A label is lowercase letters, digits, `_`, `-`, `.` and `*`; a tag holds no `"` or `\`. A service that
+/// takes such requests from a provider's server names a tag of its own, so a signature made for one is never taken
+/// by another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestProfile {
+    pub label: &'static str,
+    pub tag: &'static str,
+}
+
+/// The provider server's own lane request, as a [`RequestProfile`].
+pub const LANE_PROVIDER: RequestProfile = RequestProfile {
+    label: "lane",
+    tag: LANE_PROVIDER_TAG,
+};
+
 /// A provider's own request (and a hub's push): its tag and the components it covers, in order.
 pub const PROVIDER_TAG: &str = "mimi";
 pub const PROVIDER_COMPONENTS: &[&str] = &["@method", "@target-uri", "content-digest", "from"];
@@ -162,6 +178,35 @@ impl SigningKey {
         )
     }
 
+    /// The headers for a request that covers `@method`, `@target-uri` and `content-digest` and nothing else: `method`
+    /// to `target_uri` (as the receiver sees it addressed) with `body`, signed at `created` with `nonce`, under the
+    /// signature label and tag of the receiver's `profile`.
+    pub fn sign_request(
+        &self,
+        profile: &RequestProfile,
+        method: &str,
+        target_uri: &str,
+        body: &[u8],
+        created: u64,
+        nonce: &str,
+    ) -> Headers {
+        let digest = content_digest(body);
+        let method = method.to_ascii_uppercase();
+        let (input, signature) = self.sign_components(
+            profile.label,
+            profile.tag,
+            LANE_PROVIDER_COMPONENTS,
+            &[&method, target_uri, &digest],
+            created,
+            Some(nonce),
+        );
+        vec![
+            ("content-digest", digest),
+            ("signature-input", input),
+            ("signature", signature),
+        ]
+    }
+
     /// The headers for a lane `POST` of `body` to `target_uri` (`https://host[:port]/mimi/client/v1/<route>`, as the
     /// hub sees it addressed), acting as `acting`, signed at `created` with `nonce`.
     pub fn sign_lane(
@@ -172,33 +217,25 @@ impl SigningKey {
         created: u64,
         nonce: &str,
     ) -> Headers {
-        let digest = content_digest(body);
-        let (input, signature) = match acting {
-            Acting::User { user, device } => self.sign_components(
-                "lane",
-                LANE_USER_TAG,
-                LANE_USER_COMPONENTS,
-                &["POST", target_uri, &digest, user, device],
-                created,
-                Some(nonce),
-            ),
-            Acting::Provider => self.sign_components(
-                "lane",
-                LANE_PROVIDER_TAG,
-                LANE_PROVIDER_COMPONENTS,
-                &["POST", target_uri, &digest],
-                created,
-                Some(nonce),
-            ),
+        let Acting::User { user, device } = acting else {
+            return self.sign_request(&LANE_PROVIDER, "POST", target_uri, body, created, nonce);
         };
-        let mut headers: Headers = vec![("content-digest", digest)];
-        if let Acting::User { user, device } = acting {
-            headers.push(("mimi-client-user", user.clone()));
-            headers.push(("mimi-client-device", device.clone()));
-        }
-        headers.push(("signature-input", input));
-        headers.push(("signature", signature));
-        headers
+        let digest = content_digest(body);
+        let (input, signature) = self.sign_components(
+            "lane",
+            LANE_USER_TAG,
+            LANE_USER_COMPONENTS,
+            &["POST", target_uri, &digest, user, device],
+            created,
+            Some(nonce),
+        );
+        vec![
+            ("content-digest", digest),
+            ("mimi-client-user", user.clone()),
+            ("mimi-client-device", device.clone()),
+            ("signature-input", input),
+            ("signature", signature),
+        ]
     }
 
     /// The headers for a provider's request (`method` to `target_uri`, `From: from`, `body`), signed at `created`, with
