@@ -744,7 +744,6 @@ fn resolve_heads(
     record.encode().map_err(|e| format!("{e}"))
 }
 
-/// The participant list a group holds, as (user URI, role) pairs.
 /// The component ids `request` names under `field`: none when it names none, refused when one is not a u16.
 fn component_ids(request: &Value, field: &str) -> Result<Vec<u16>, String> {
     match request.get(field) {
@@ -761,6 +760,7 @@ fn component_ids(request: &Value, field: &str) -> Result<Vec<u16>, String> {
     }
 }
 
+/// The participant list a group holds, as (user URI, role) pairs.
 fn listed_in(group: &MlsGroup) -> Result<Vec<(String, u32)>, String> {
     let Some(bytes) = group
         .extensions()
