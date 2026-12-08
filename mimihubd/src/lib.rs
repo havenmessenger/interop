@@ -33,6 +33,7 @@ pub mod client_lane_relay;
 pub mod client_lane_rooms;
 mod credential;
 pub use credential::configure_did_webvh;
+pub mod client_ca_domains;
 #[cfg(test)]
 mod didwebvh_fixtures;
 mod didwebvh_rules;

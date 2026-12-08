@@ -109,10 +109,11 @@ pub async fn serve(
     addr: std::net::SocketAddr,
     router: axum::Router,
     config: Arc<ServerConfig>,
+    ca_domains: Arc<crate::client_ca_domains::ClientCaDomains>,
 ) -> std::io::Result<()> {
     let tls = axum_server::tls_rustls::RustlsConfig::from_config(config);
     axum_server::bind_rustls(addr, tls)
-        .map(PeerIdentityAcceptor::new)
+        .map(move |inner| PeerIdentityAcceptor::new(inner, ca_domains.clone()))
         .serve(router.into_make_service())
         .await
 }
@@ -124,6 +125,7 @@ pub async fn serve_with_graceful_shutdown(
     addr: std::net::SocketAddr,
     router: axum::Router,
     config: Arc<ServerConfig>,
+    ca_domains: Arc<crate::client_ca_domains::ClientCaDomains>,
     grace_period: std::time::Duration,
 ) -> std::io::Result<()> {
     let tls = axum_server::tls_rustls::RustlsConfig::from_config(config);
@@ -137,7 +139,7 @@ pub async fn serve_with_graceful_shutdown(
         shutdown_handle.graceful_shutdown(Some(grace_period));
     });
     axum_server::bind_rustls(addr, tls)
-        .map(PeerIdentityAcceptor::new)
+        .map(move |inner| PeerIdentityAcceptor::new(inner, ca_domains.clone()))
         .handle(handle)
         .serve(router.into_make_service())
         .await

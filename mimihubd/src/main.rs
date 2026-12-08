@@ -154,6 +154,24 @@ async fn main() -> anyhow::Result<()> {
     for fingerprint in tls::certificate_fingerprints(&client_ca)? {
         eprintln!("[mimihubd] client CA in the bundle: sha256={fingerprint}");
     }
+    // What each CA may name (DIV-16): bound by MIMI_CLIENT_CA_DOMAINS, or, without it, anything, said at start.
+    let ca_domains = match config::resolve(
+        "MIMI_CLIENT_CA_DOMAINS",
+        "client_ca_domains",
+        file.as_ref(),
+        None,
+    ) {
+        Some(path) => {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| anyhow::anyhow!("cannot read MIMI_CLIENT_CA_DOMAINS={path}: {e}"))?;
+            mimihubd::client_ca_domains::ClientCaDomains::bound(&client_ca, &text)?
+        }
+        None => mimihubd::client_ca_domains::ClientCaDomains::unbound(&client_ca)?,
+    };
+    for line in ca_domains.describe() {
+        eprintln!("[mimihubd] {line}");
+    }
+    let ca_domains = Arc::new(ca_domains);
     let tls_config = tls::build_mtls_server_config(&server_cert, &server_key, &client_ca)?;
     // The outbound client and the peer map, checked here like the listener's settings: a value that does not parse
     // stops the start.
@@ -396,7 +414,14 @@ async fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION"),
         env!("MIMIHUBD_GIT_COMMIT")
     );
-    tls::serve_with_graceful_shutdown(bind, router, tls_config, Duration::from_secs(30)).await?;
+    tls::serve_with_graceful_shutdown(
+        bind,
+        router,
+        tls_config,
+        ca_domains,
+        Duration::from_secs(30),
+    )
+    .await?;
     Ok(())
 }
 

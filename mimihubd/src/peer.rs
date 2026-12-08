@@ -10,8 +10,9 @@
 //! that matches exactly or by a leftmost wildcard label. The common name is not read, as RFC 6125 has it. The check is
 //! rustls's own (`verify_server_name`), so this crate parses no certificate itself.
 //!
-//! This answers "which names does this certificate carry?", and nothing about whether the CA that issued it may
-//! name them: any CA in the configured client CA bundle can issue a certificate for any name. See DIVERGENCES.md.
+//! Which names a CA may issue for is `MIMI_CLIENT_CA_DOMAINS` (`crate::client_ca_domains`): with it, a certificate
+//! authenticates a domain only when the CA its chain anchors to is bound to that domain. Without it, any CA in the
+//! configured client CA bundle can issue a certificate for any name. See DIVERGENCES.md, DIV-16.
 
 use std::future::Future;
 use std::io;
@@ -32,6 +33,8 @@ use tower::Layer;
 #[derive(Clone, Debug)]
 pub struct PeerIdentity {
     proof: Proof,
+    /// For a certificate: the domains its anchoring CA may name.
+    bound: crate::client_ca_domains::Bound,
 }
 
 #[derive(Clone, Debug)]
@@ -41,9 +44,19 @@ enum Proof {
 }
 
 impl PeerIdentity {
+    /// A certificate whose CA is not bound to any domains (no `MIMI_CLIENT_CA_DOMAINS`).
     pub fn new(end_entity: CertificateDer<'static>) -> Self {
+        Self::bound_to(end_entity, crate::client_ca_domains::Bound::Unbound)
+    }
+
+    /// A certificate whose anchoring CA may name the domains `bound` allows.
+    pub fn bound_to(
+        end_entity: CertificateDer<'static>,
+        bound: crate::client_ca_domains::Bound,
+    ) -> Self {
         Self {
             proof: Proof::Certificate(end_entity),
+            bound,
         }
     }
 
@@ -51,6 +64,7 @@ impl PeerIdentity {
     pub fn signed(domain: &str) -> Self {
         Self {
             proof: Proof::Signed(domain.to_ascii_lowercase()),
+            bound: crate::client_ca_domains::Bound::Unbound,
         }
     }
 
@@ -70,6 +84,7 @@ impl PeerIdentity {
                     return false;
                 };
                 rustls::client::verify_server_name(&parsed, &name).is_ok()
+                    && self.bound.allows(domain)
             }
         }
     }
@@ -86,11 +101,15 @@ pub struct PeerCert(pub Option<PeerIdentity>);
 #[derive(Clone)]
 pub struct PeerIdentityAcceptor {
     inner: RustlsAcceptor,
+    ca_domains: std::sync::Arc<crate::client_ca_domains::ClientCaDomains>,
 }
 
 impl PeerIdentityAcceptor {
-    pub fn new(inner: RustlsAcceptor) -> Self {
-        Self { inner }
+    pub fn new(
+        inner: RustlsAcceptor,
+        ca_domains: std::sync::Arc<crate::client_ca_domains::ClientCaDomains>,
+    ) -> Self {
+        Self { inner, ca_domains }
     }
 }
 
@@ -105,14 +124,15 @@ where
 
     fn accept(&self, stream: I, service: S) -> Self::Future {
         let acceptor = self.inner.clone();
+        let ca_domains = self.ca_domains.clone();
         Box::pin(async move {
             let (stream, service) = acceptor.accept(stream, service).await?;
-            let peer = stream
-                .get_ref()
-                .1
-                .peer_certificates()
-                .and_then(|chain| chain.first())
-                .map(|cert| PeerIdentity::new(cert.clone().into_owned()));
+            let peer = stream.get_ref().1.peer_certificates().and_then(|chain| {
+                let bound = ca_domains.bound_for(chain);
+                chain
+                    .first()
+                    .map(|cert| PeerIdentity::bound_to(cert.clone().into_owned(), bound))
+            });
             Ok((stream, Extension(PeerCert(peer)).layer(service)))
         })
     }

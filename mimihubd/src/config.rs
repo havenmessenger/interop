@@ -20,6 +20,7 @@ const KNOWN_KEYS: &[&str] = &[
     "server_cert",
     "server_key",
     "client_ca",
+    "client_ca_domains",
     "directory_bind_addr",
     "admin_bind_addr",
     "lane_bind_addr",
@@ -60,6 +61,8 @@ pub struct ConfigFile {
     pub server_cert: Option<String>,
     pub server_key: Option<String>,
     pub client_ca: Option<String>,
+    /// Which provider domains each client CA may name (`client_ca_domains::ClientCaDomains`). Unset binds none.
+    pub client_ca_domains: Option<String>,
     /// Where the directory-only listener binds. Unset means there is none.
     pub directory_bind_addr: Option<String>,
     /// Where the operator's listener binds, a loopback address only. Unset means there is none.
@@ -173,6 +176,7 @@ impl ConfigFile {
             "server_cert" => self.server_cert.as_ref(),
             "server_key" => self.server_key.as_ref(),
             "client_ca" => self.client_ca.as_ref(),
+            "client_ca_domains" => self.client_ca_domains.as_ref(),
             "directory_bind_addr" => self.directory_bind_addr.as_ref(),
             "admin_bind_addr" => self.admin_bind_addr.as_ref(),
             "lane_bind_addr" => self.lane_bind_addr.as_ref(),

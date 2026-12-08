@@ -627,7 +627,7 @@ the room's roles (see the room-admin principal in the README), as for the partic
 Protocol-06 described the carrier two ways (AppSync in §2 to §5.3 and AppDataUpdate in §9 and
 §10.3); protocol-07 says AppDataUpdate throughout and no longer mentions AppSync.
 
-## DIV-16 - a certificate names the provider domains it carries, and any CA in the client bundle may issue any name
+## DIV-16 - a certificate names the provider domains it carries; a CA names only the domains it is bound to, when bound
 
 Protocol-07 §4.1 has the TLS certificates presented in the handshake authenticate the source and
 target provider domains (RFC 6125). This hub's mTLS listener accepts a client certificate only if it
@@ -659,13 +659,19 @@ answered as it would be alone; the ones before it stay delivered, and are answer
 body again, so a resend loses and repeats nothing. The JSON compatibility lane `/mimi/v1/notify` still records any body it is sent and
 answers 201; it delivers nothing.
 
-- **What this does not bind.** The check says which names a certificate carries. It does not say
-  which names the CA that signed it may issue. Every CA in the client bundle can issue a certificate
-  for any provider domain, so trusting a CA means trusting it to name any provider, and a peer with a
-  certificate from such a CA passes the `/notify` check for any room. Binding a CA to its names would
-  take a name constraint per CA (an X.509 name-constraints extension on the CA certificate, or a
-  configured list of allowed domains for each CA in the bundle, enforced when the chain is built).
-  This hub has neither; a deployment that trusts an outside CA is trusting it with every domain.
+- **Which names a CA may issue: `MIMI_CLIENT_CA_DOMAINS`.** The certificate check says which names a certificate
+  carries, not which names the CA that signed it may issue. Unbound, every CA in the client bundle can issue a
+  certificate for any provider domain, and that reaches further than `/notify`: a certificate naming this hub's own
+  domain passes the JSON lane's user checks (`peer_serves_user`), so whoever holds any bundled CA's key can pull this
+  hub's users' queued messages and Welcomes (`GET /mimi/v1/message`, `/mimi/v1/welcome`, deliver-once). With
+  `MIMI_CLIENT_CA_DOMAINS` set (a TOML file: per CA, by the SHA-256 of its DER, the domains it may name, exact or by a
+  leftmost `*.` label), the acceptor finds which CA of the bundle anchors the presented chain, and a certificate
+  authenticates a domain only when that CA is bound to it. A CA the file does not list names nothing; a binding for a
+  CA not in the bundle, an empty list or a malformed name stops the start. The start log says what each CA may name.
+  Unset, nothing is bound and the start log says so for every CA. This is a configured list per CA rather than an
+  X.509 name-constraints extension, so it binds CAs that carry none, which outside providers' CAs usually don't. It
+  binds the inbound listener only; the bundle's use as trust anchors for this hub's own outbound connections
+  (`MIMI_PEER_TRUST`) is unchanged.
 - **`From`.** §4.1 says a request MUST identify its source provider in a `From` header (`mimi@<provider domain>`),
   and the draft's own note asks whether `From` is the right field. This hub requires it on every peer request but the
   directory, whatever the proof: a signature covers it (draft-atwood-mimi-provider-auth §5), and a certificate must

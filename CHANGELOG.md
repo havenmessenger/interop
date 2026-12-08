@@ -6,6 +6,11 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: `MIMI_CLIENT_CA_DOMAINS` binds each client CA to the provider domains it may name. With it, a peer
+  certificate authenticates a domain only when the CA its chain anchors to is bound to that domain, so a CA trusted for
+  one provider can no longer name another, or this hub's own domain (whose users' queues the JSON lane hands to a
+  certificate naming it). Without it, nothing changes, and the start log says each CA is unbound (DIVERGENCES.md,
+  DIV-16).
 - `mls_lab` example: a `receive` op reads what a member's provider delivered. An application message answers its text
   and sender; a Commit is merged, its AppDataUpdates resolved as the hub resolves them, and answers the new epoch and
   participant list; a Proposal is kept for the member's next Commit. A member's own message echoed back, a message of
