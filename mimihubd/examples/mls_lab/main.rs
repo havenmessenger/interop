@@ -9,14 +9,15 @@
 //!                                                                     "commit":"<the Commit alone, b64>"}
 //! {"op":"accepted","by":"<user URI>"}   the hub took by's pending Commit: merge it, and let its joiner join
 //! {"op":"refused","by":"<user URI>"}    the hub refused it: clear it
-//! {"op":"message","by":"<user URI>","text":"..."}                 -> {"ok":true,"bytes":"<MLSMessage, b64>"}
+//! {"op":"message","by":"<user URI>","text":"...","content":true}  -> {"ok":true,"bytes":"<MLSMessage, b64>"}
 //! {"op":"key_package","user":"<user URI>"}                          -> {"ok":true,"bytes":"<KeyPackage, b64>"}
 //! {"op":"km_request","by":"<user URI>","target":"<user URI>","room":"<room URI>"} -> a signed KeyMaterialRequest
 //! {"op":"km_response","joiner":"<user URI>","response":"<b64>"}    the KeyPackage a keyMaterial answer gave, for an add
 //! {"op":"join","user":"<user URI>","welcome":"<b64>","ratchet_tree_option":"<b64>"}
 //!                                       join from a Welcome a member's provider delivered, with the tree its inbox gave
 //! {"op":"receive","user":"<user URI>","message":"<MLSMessage, b64>"}  read what a member's provider delivered:
-//!     an application message -> {"ok":true,"kind":"application","leaf":N,"sender":"...","text":"...","bytes":"<b64>"}
+//!     an application message -> {"ok":true,"kind":"application","leaf":N,"sender":"...","text":"...","bytes":"<b64>",
+//!                                 "content_type":"..."}
 //!     a Commit               -> {"ok":true,"kind":"commit","epoch":N,"active":bool,"listed":[["<user URI>",role],...]}
 //!     a Proposal             -> {"ok":true,"kind":"proposal"}: kept for the member's next Commit
 //! {"op":"leave","by":"<user URI>"}   -> {"ok":true,"bytes":"<UpdateRequest, b64>","proposals":["<b64>",...]}
@@ -25,6 +26,11 @@
 //! {"op":"external_join","user":"<user URI>","room":"<room URI>","response":"<GroupInfoResponse, b64>","role":N}
 //!     -> {"ok":true,"bytes":"<UpdateRequest, b64>","commit":"<b64>","epoch":N,"hub_key":"<b64>"}
 //! ```
+//!
+//! A message with `"content": true` is sent as MIMI content (`content.rs`): one rendered text part, as a Détente fleet's
+//! members write one; without it, as the text's bytes. A received message that is MIMI content with one text part is
+//! answered with that part's text and `content_type`; any other is answered with its bytes read as UTF-8 and no
+//! `content_type`. `bytes` is always the message as it came.
 //!
 //! `leave`, `commit_held` and `external_join` are in `ops.rs`: a member leaving by proposal, another member committing
 //! what the room holds, and a user joining by external Commit from the room's GroupInfo (protocol-07 §3.5 and §5.6).
@@ -81,6 +87,7 @@ use mimi_core::protocol_wire::{GroupInfoOption, GroupInfoRepresentation, Handsha
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
 use openmls_rust_crypto::OpenMlsRustCrypto;
+use openmls_traits::random::OpenMlsRand;
 use openmls_traits::signatures::{Signer, SignerError};
 use openmls_traits::OpenMlsProvider;
 use serde_json::{json, Value};
@@ -663,9 +670,19 @@ impl Lab {
         let by = text(request, "by")?;
         let body = text(request, "text")?;
         let member = self.member(&by)?;
+        let body = if request["content"].as_bool() == Some(true) {
+            let salt = member
+                .provider
+                .rand()
+                .random_array()
+                .map_err(|e| format!("{e:?}"))?;
+            content::encode(&body, salt)?
+        } else {
+            body.into_bytes()
+        };
         let group = member.group.as_mut().ok_or("not in the group")?;
         let message = group
-            .create_message(&member.provider, &member.signer, body.as_bytes())
+            .create_message(&member.provider, &member.signer, &body)
             .map_err(|e| format!("{e:?}"))?;
         Ok(
             json!({"ok": true, "bytes": STANDARD.encode(message.tls_serialize_detached().map_err(|e| format!("{e:?}"))?)}),
@@ -845,9 +862,10 @@ impl Lab {
         let staged = match processed.into_content() {
             ProcessedMessageContent::ApplicationMessage(message) => {
                 let bytes = message.into_bytes();
+                let (text, content_type) = content::read(&bytes);
                 return Ok(
                     json!({"ok": true, "kind": "application", "leaf": leaf, "sender": sender,
-                    "text": String::from_utf8_lossy(&bytes), "bytes": STANDARD.encode(&bytes)}),
+                    "text": text, "content_type": content_type, "bytes": STANDARD.encode(&bytes)}),
                 );
             }
             ProcessedMessageContent::ProposalMessage(proposal) => {
@@ -910,6 +928,7 @@ fn main() {
     }
 }
 
+mod content;
 mod ops;
 mod verify;
 

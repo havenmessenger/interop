@@ -244,3 +244,38 @@ fn receive_refuses_by_name_what_a_member_cannot_read() {
     );
     assert_eq!(read["text"], "hello");
 }
+
+/// A message sent as MIMI content is read as its text part, with the part's content type; one sent as bare text is
+/// read as that text, with none.
+#[test]
+fn a_message_sent_as_mimi_content_is_read_as_its_text() {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+
+    let mut lab = Lab::new(false);
+    room_of_two(&mut lab);
+    let sent = ok(
+        &mut lab,
+        json!({"op": "message", "by": ALICE, "text": "hello as content", "content": true}),
+    );
+    let read = ok(
+        &mut lab,
+        json!({"op": "receive", "user": BOB, "message": bytes(&sent, "bytes")}),
+    );
+    assert_eq!(
+        read["text"], "hello as content",
+        "PLANT-CONTENT-READ-RAW: MIMI content was answered as its raw bytes: {read}"
+    );
+    assert_eq!(read["content_type"], super::content::TEXT_TYPE);
+    let body = STANDARD.decode(bytes(&read, "bytes")).expect("b64");
+    let content = mimi_core::content::from_content08_cbor(&body).expect("MIMI content on the wire");
+    assert_eq!(content.salt.len(), 16);
+
+    let plain = send(&mut lab, ALICE, "plain");
+    let read = ok(
+        &mut lab,
+        json!({"op": "receive", "user": BOB, "message": plain}),
+    );
+    assert_eq!(read["text"], "plain");
+    assert!(read["content_type"].is_null());
+}

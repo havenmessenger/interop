@@ -6,6 +6,9 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mls_lab` example: a message with `"content": true` is sent as MIMI content (one rendered
+  `text/plain;charset=utf-8` part, content-08 CBOR), and a received message that is MIMI content with one text part is
+  answered with that part's text and `content_type`. Bare text is still sent and read as before.
 - mimihubd: `MIMI_CLIENT_CA_DOMAINS` binds each client CA to the provider domains it may name. With it, a peer
   certificate authenticates a domain only when the CA its chain anchors to is bound to that domain, so a CA trusted for
   one provider can no longer name another, nor pull what this hub has queued for that other provider's users on the
