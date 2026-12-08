@@ -218,7 +218,7 @@ it only for the test users a deployment names, to seed a test table. Do not retr
 | `title` | Not found |
 | `status` | 404 |
 
-Nothing answers the request: a route this listener does not serve, no KeyPackage or queued message or Welcome for the user named, an identifier that is not found (`identifierQuery`), or an operator's `untrackRoom` for a room with no tree. One body for all of them, byte for byte, so it says nothing about which (DIV-4). Nothing to retry unless what was asked for has since been published.
+Nothing answers the request: a route this listener does not serve, no KeyPackage or queued message or Welcome for the user named, an identifier that is not found on the JSON lane (`identifierQuery`; the wire lane answers 200 with `notFound` in its body instead), or an operator's `untrackRoom` for a room with no tree. One body for all of them, byte for byte, so it says nothing about which (DIV-4). Nothing to retry unless what was asked for has since been published.
 
 ## room-not-hosted
 

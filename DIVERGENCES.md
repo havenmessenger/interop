@@ -73,8 +73,8 @@ Who a query can find is the deployment's setting (`identifier_discovery`, `mimih
 lane the answer is an `IdentifierResponse`, as §5.8 has it, always HTTP 200 (notFound means the request was acceptable
 and nothing matched, so the code in the body says the outcome): a user the hub answers for is `success` with the
 user's URI on this provider; every other answer is the same `notFound` body, byte for byte, whether the user is
-outside the setting, does not exist, or the request could not be decoded or evaluated. The JSON lane answers with the
-bare status (200 or 404, no body).
+outside the setting, does not exist, or the request could not be decoded or evaluated. The JSON lane answers 200 with no
+body, or 404 with the one `not-found` problem body (docs/problems.md).
 
 The hub cannot honor the draft's implied AND-across-elements semantics for a
 multi-element `IdentifierRequest`: v1 has no data model for `email`/`phone`/`oidcStdClaim`/

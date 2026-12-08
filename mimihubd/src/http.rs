@@ -770,10 +770,11 @@ async fn identifier_query(
 /// types, and a request this hub can't evaluate is treated as not-found rather than silently
 /// evaluating a different element than the caller may have meant).
 ///
-/// The body is an `IdentifierResponse`, as §5.8 has it. An opt-in enrollee is found: 200, `success`, and the user's URI
-/// on this provider. Every other answer is the same 404 and the same `notFound` body, byte for byte: a user who is not
-/// enrolled, one who does not exist, and a request this hub cannot decode or evaluate. So the answer says found or not
-/// found and nothing more, which is DIV-4's no-oracle property; the status says no more than the body does.
+/// The body is an `IdentifierResponse`, as §5.8 has it, and the status is always 200: notFound means the request was
+/// acceptable and nothing matched. An opt-in enrollee is found: `success`, and the user's URI on this provider. Every
+/// other answer is the same `notFound` body, byte for byte: a user who is not enrolled, one who does not exist, and a
+/// request this hub cannot decode or evaluate. So the answer says found or not found and nothing more, which is DIV-4's
+/// no-oracle property; the status says nothing at all.
 async fn identifier_query_wire(State(p): State<SharedProvider>, body: Bytes) -> Response {
     let found = mimi_core::protocol_wire::IdentifierRequest::decode(&body)
         .ok()
