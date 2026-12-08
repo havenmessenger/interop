@@ -6,6 +6,8 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mls_lab` example: a member who joins from a Welcome holds the participant list of the group it joined, so its next
+  Commit (an add, say) changes that list. It held an empty list before, and a hub refused such a Commit's GroupInfo.
 - `mls_lab` example: a message with `"content": true` is sent as MIMI content (one rendered
   `text/plain;charset=utf-8` part, content-08 CBOR), and a received message that is MIMI content with one text part is
   answered with that part's text and `content_type`. Bare text is still sent and read as before.
