@@ -14,6 +14,8 @@ from the draft on a point where the draft is silent or the pinned MLS library fa
 strict implementation of the affected endpoints will not interoperate with this hub on those
 points until they close.
 
+<a id="div-1"></a>
+
 ## DIV-1 - GroupInfo and external-commit join: built for rooms whose tree the hub keeps
 
 A client can join a room by external Commit (protocol-07 §5.6), as the drafts describe and as mimid does it
@@ -47,6 +49,8 @@ A client can join a room by external Commit (protocol-07 §5.6), as the drafts d
   this hub refuses an external Commit while proposals are held instead, as mimid does, and its `externalProposals` is
   always empty.
 
+<a id="div-2"></a>
+
 ## DIV-2 - CLOSED: the accepted ciphersuites are a setting
 
 The accept-gates refuse a KeyPackage, Welcome or GroupInfo in a ciphersuite outside the accepted
@@ -54,10 +58,14 @@ list before the bytes reach openmls. The list is the deployment's (`mls_ciphersu
 policy file, `mimihubd/README.md`); by default it is every suite the crypto provider implements,
 and the directory lists the same suites.
 
+<a id="div-3"></a>
+
 ## DIV-3 - Assets and OHTTP transport
 
 Not supported. v1 is messaging-only: text content over the wire and JSON lanes, no binary
 asset transfer, no OHTTP relay path (`§5.10`).
+
+<a id="div-4"></a>
 
 ## DIV-4 - `identifierQuery` answers a single Handle or Nick query only: other identifier types not built yet
 
@@ -84,6 +92,8 @@ URI, RFC 3987 §3.1, so `zoë` and `zo%C3%AB` are one name), and `im:<name>@<thi
 the form of the draft's own example. A found user is answered as a URI, the name percent-encoded
 from its UTF-8. A handle on another provider, a room or device URI, a bare name searched as a
 handle, or a name that does not decode to UTF-8 is not-found.
+
+<a id="div-5"></a>
 
 ## DIV-5 - fan-out to other providers, and what is not delivered yet
 
@@ -152,6 +162,8 @@ Not built yet:
 The JSON compatibility lane's `submit_message` is the older unauthenticated path (`?recipient=` takes any opaque
 string, with no room semantics) and does not fan out.
 
+<a id="div-6"></a>
+
 ## DIV-6 - client-asserted identity is not bound to an authenticated channel
 
 This reference hub authenticates the transport peer via mTLS (an allowlisted certificate), never
@@ -195,6 +207,8 @@ identity have different answers, not one shared gap:
   genuine gap in the draft itself rather than an implementation gap; worth raising with the WG
   rather than inventing a private signing convention unilaterally.
 
+<a id="div-7"></a>
+
 ## DIV-7 - the directory document - CLOSED
 
 §5.1 defines a directory whose top-level keys are the endpoint URLs. This hub's `directory()`
@@ -203,6 +217,8 @@ wire-routes, alongside the pre-existing `endpoints` (JSON compat lane) and
 `wireEndpoints` (TLS-PL lane, relative paths) nesting, kept as additive non-standard keys for
 existing consumers. A client that looks for a root-level `keyMaterial` key per the draft now
 finds one.
+
+<a id="div-8"></a>
 
 ## DIV-8 - `reportAbuse` is bounded to metadata-only reports; asset download is not implemented
 
@@ -217,6 +233,8 @@ taken").
 
 Asset download (§5.10) has no v1 handler, wire or JSON.
 
+<a id="div-9"></a>
+
 ## DIV-9 - `SubmitMessageResponse` omits the `frank` field, and `reportAbuse` cannot validate a franked message
 
 §5.4.1 `server_frank` framing is not yet built. The wire form's `optional Frank frank` presence tag
@@ -230,6 +248,8 @@ rejects attached `AbusiveMessage` values rather than accepting them unverified.
 A frank another hub returns is read: when the lane relays a user's message to the hub of a room on another provider
 and that hub answers `success` with a `Frank`, the answer decodes, the frank is kept as sent and not verified, and the
 user is told the message was accepted.
+
+<a id="div-10"></a>
 
 ## DIV-10 - CLOSED for room updates by Commit; four operations have no wire route of their own
 
@@ -408,6 +428,8 @@ one client leaving for two devices of its user, a room the hub saw no Commit for
 across a reopened store, and against each bound: another provider's user, no certificate, a wrong
 epoch and a replay after the Commit, the count, size and byte bounds, and expiry.
 
+<a id="div-11"></a>
+
 ## DIV-11 - CLOSED for `consent_extensions`; `update`'s fields stay opaque
 
 `ConsentEntry.consent_extensions` (§5.7) is decoded into the real `draft-ietf-mls-extensions` §4.6
@@ -421,6 +443,8 @@ produces or consumes those specific fields.
 of `update`'s codec: no live accept-path exists yet. The wire vectors fill it with a real option
 (see DIV-12), not filler bytes, so a decoder that reads it is not thrown by them. A `Full` `GroupInfoOption` is read raw and
 suite-gated; a `Partial` one is read raw too (DIV-12).
+
+<a id="div-18"></a>
 
 ## DIV-18 - the operational policy component: kept, two flags enforced
 
@@ -436,6 +460,8 @@ accepts no external proposal from a peer; it is kept and not otherwise acted on.
 kept and not enforced. A change to the component needs the proposer's role to hold `canChangeMlsOperationalPolicies`
 (`0x0600`), which -04 lists as reserved: this hub reads it as the draft's own capability for the change, pending the
 draft's answer, and a room with no roles has no role checks (room-policy PR #52: "A room that has no `roles_list` has no role-based restrictions.").
+
+<a id="div-12"></a>
 
 ## DIV-12 - a `Partial` GroupInfo is rebuilt at the hub, its tree tried at each place in the list
 
@@ -466,6 +492,8 @@ them: every `HandshakeBundle` carries a one-byte `RatchetTreeOption` naming `dis
 (draft-ietf-mls-ratchet-tree-options §3), and every `UpdateRequest` carries a `Full` GroupInfoOption with the committing
 group's GroupInfo, except `hb-03-partial-group-info`, which carries the `PartialGroupInfo` of `hb-01`'s GroupInfo.
 
+<a id="div-13"></a>
+
 ## DIV-13 - an exhausted client is answered with `partialSuccess`
 
 When a user has no key material left (no unexpired one-time KeyPackage, and no last-resort one, which by default is
@@ -488,6 +516,8 @@ implementation, `noCompatibleMaterial` with the clients listed, and proposes eit
 own or a wider `noCompatibleMaterial`. This crate reads that other form: a test holds
 `noCompatibleMaterial` with every client `keyMaterialExhausted` (one client, or several) and checks it
 is read and written back unchanged. The hub still sends `partialSuccess`, until the issue is settled.
+
+<a id="div-15"></a>
 
 ## DIV-15 - three room-policy components are read; the other ten are refused
 
@@ -627,6 +657,8 @@ the room's roles (see the room-admin principal in the README), as for the partic
 Protocol-06 described the carrier two ways (AppSync in §2 to §5.3 and AppDataUpdate in §9 and
 §10.3); protocol-07 says AppDataUpdate throughout and no longer mentions AppSync.
 
+<a id="div-16"></a>
+
 ## DIV-16 - a certificate names the provider domains it carries; a CA names only the domains it is bound to, when bound
 
 Protocol-07 §4.1 has the TLS certificates presented in the handshake authenticate the source and
@@ -705,6 +737,8 @@ answers 201; it delivers nothing.
   passes mTLS is not otherwise tied to the provider domain in its certificate on the other routes,
   as DIV-6 says for the identities inside a request body.
 
+<a id="div-17"></a>
+
 ## DIV-17 - content-10: what `mimi-core` reads and writes against content-09 peers
 
 The content codec follows draft-ietf-mimi-content-10. Its examples are the instance documents already held for -09: the
@@ -734,6 +768,8 @@ Divergences are revisited as the drafts move and as the accept-path work (DIV-6,
 lands. DIV-1 through DIV-4 do not block interoperating with another provider on the supported
 surface. DIV-5, DIV-7, and DIV-11 are closed or mostly closed (see above); DIV-6, DIV-8, DIV-9,
 DIV-10, DIV-13, DIV-15, and DIV-16 still do, for the endpoints they touch, until closed.
+
+<a id="div-19"></a>
 
 ## DIV-19 - the client lane is a local extension
 
@@ -773,6 +809,8 @@ creator's first Commit seeds the tree. In that window a participant could submit
 member who routes by group id would read them as that group's. Recording the group a room is created for would close
 it; the hub does not do that yet.
 
+<a id="div-21"></a>
+
 ## DIV-21 - several participant-list updates in one Commit: the order their additions are appended in
 
 protocol-07 §7.5 says every `ParticipantListUpdate` in a Commit indexes the list as it stood before the Commit ("This
@@ -782,6 +820,8 @@ two updates' added participants are appended. This hub, and `mimi_core::particip
 of this repository uses too, append them in the order the Commit's AppDataUpdate proposals for the participant list
 come in, the order draft-ietf-mls-extensions §4.7 hands a component's updates to the application. A client that appends
 them in another order computes another list, and so a GroupContext that differs from the Commit's.
+
+<a id="div-22"></a>
 
 ## DIV-22 - the neutral lane profile's admins cannot leave; a deployment's profile may let them
 
@@ -794,6 +834,8 @@ so under it an admin cannot remove another admin and cannot leave either: an adm
 member by another admin (the entry 2 → 3), and the room's last admin cannot. A deployment whose admins should leave
 writes the entry 2 → 0 in its own profile (`MIMI_LANE_ROOM_POLICY`), and with it its admins may also remove one another,
 as §8.1.2 reads; the neutral profile keeps the narrower rule as its default.
+
+<a id="div-23"></a>
 
 ## DIV-23 - with `MIMI_LAST_RESORT_REUSE=true`, a last-resort KeyPackage is handed out more than once
 
@@ -844,6 +886,8 @@ the provider being the domain the peer proved (429 `key-material-rate-limited`).
 counted: a peer can name any requester by naming a room on its own domain (DIV-6), so a count on it would let one peer
 spend the budget of another provider's users. A refused request is not counted. The operator's loopback route that serves a KeyPackage (DIV-16, "The operator's
 routes") is the operator's, and is neither gated nor limited.
+
+<a id="div-24"></a>
 
 ## DIV-24 - a member's user is read from the credential types this hub supports; any other names no user
 
@@ -906,6 +950,8 @@ A user renamed in its log (same SCID, new URI) therefore leaves the room and joi
 reference implementation's hub refuses the same change (any Update or update path that changes a leaf's user). All of this is read in one module, `mimihubd/src/credential.rs`, so
 a further credential type is added there.
 
+<a id="div-25"></a>
+
 ## DIV-25 - CLOSED: a client added or removed without a list change is judged by its user's capabilities
 
 room-policy-04 §8.1.1 and §8.1.2 let a member change the room's clients without changing its participant list.
@@ -940,6 +986,8 @@ The neutral lane profile (`client_lane_rooms.rs`) gives `canAddOwnClient` to its
 the client lane creates a participant's second device joins by its user's Add. A room created before that keeps the
 roles it was created with.
 
+<a id="div-26"></a>
+
 ## DIV-26 - open joins: role 0, its targets, and the participant-count constraints
 
 room-policy-04 §8.1.1 on `canOpenJoin`: "when this capability appears on role zero, any user who is not already in
@@ -971,6 +1019,8 @@ What the hub does (`mimi_core::room_policy::RoomPolicy::validate`, `mimihubd/src
 
 A user who may join is the one who may fetch the room's GroupInfo (DIV-1): an unlisted user may fetch it when an open
 join into some role role 0 offers would be taken now.
+
+<a id="div-27"></a>
 
 ## DIV-27 - what the hub reads of `app_components`
 

@@ -25,7 +25,7 @@ directory is not at `https://<your domain>/.well-known/mimi-protocol-directory`,
 users on our side, too.
 
 We add a provider by hand, after checking the request with you. A CA in this hub's client bundle may issue a
-certificate for any provider name ([DIV-16](../DIVERGENCES.md#div-16---a-certificate-names-the-provider-domains-it-carries-and-any-ca-in-the-client-bundle-may-issue-any-name)),
+certificate for any provider name ([DIV-16](../DIVERGENCES.md#div-16)),
 so nothing submitted is trusted until then.
 
 ## Requests our hub makes to yours
@@ -33,7 +33,7 @@ so nothing submitted is trusted until then.
 Our hub signs each request with the key published at `haven1._mimi.mimi.havenmessenger.com`, with a `From` header
 naming `mimi.havenmessenger.com`. It reads your directory from
 `https://<your domain>/.well-known/mimi-protocol-directory`, or from the base you gave us, and sends only to URLs on
-your domain or a subdomain of it ([DIV-5](../DIVERGENCES.md#div-5---fan-out-to-other-providers-and-what-is-not-delivered-yet)).
+your domain or a subdomain of it ([DIV-5](../DIVERGENCES.md#div-5)).
 
 ## What this deployment does
 
@@ -41,14 +41,14 @@ These are the choices Haven's hub runs with, from its policy file (`mimihubd/REA
 
 - A room this hub hosts takes its first Commit only with a Full GroupInfo and the full ratchet tree
   (draft-ietf-mls-ratchet-tree-options `full`), so it can tell who proposed each change after it
-  ([DIV-10](../DIVERGENCES.md#div-10---closed-for-room-updates-by-commit-four-operations-have-no-wire-route-of-their-own)).
+  ([DIV-10](../DIVERGENCES.md#div-10)).
 - keyMaterial requests carry a nonce, need the target user's consent for the requester they name (protocol-07 §5.7),
   and are rate-limited for each target user and requesting provider (problem type `key-material-rate-limited`).
 - A last-resort KeyPackage is handed out once
-  ([DIV-23](../DIVERGENCES.md#div-23---with-mimi_last_resort_reusetrue-a-last-resort-keypackage-is-handed-out-more-than-once)).
+  ([DIV-23](../DIVERGENCES.md#div-23)).
 - identifierQuery finds only users enrolled on this hub.
 - An external Commit is taken where a room's operational policy allows it, and where a room has no operational policy
-  ([DIV-1](../DIVERGENCES.md#div-1---groupinfo-and-external-commit-join-built-for-rooms-whose-tree-the-hub-keeps)).
+  ([DIV-1](../DIVERGENCES.md#div-1)).
 - Refusals are RFC 9457 problem details; [`docs/problems.md`](problems.md) lists each type.
 
 ## Reporting what you find

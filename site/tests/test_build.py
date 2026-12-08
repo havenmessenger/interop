@@ -70,6 +70,23 @@ class BuiltSite(unittest.TestCase):
                     missing.append(f"{page.name}: {href} (no such anchor)")
         self.assertEqual(missing, [], "links to nothing")
 
+    def test_each_divergence_keeps_its_number_as_its_anchor(self):
+        """A DIV is linked by its number, which never changes, not by its title's slug, which changes whenever the entry
+        is retitled: every `## DIV-N` heading has `<a id="div-N">` before it, and every link into DIVERGENCES.md names
+        an entry that way."""
+        root = SITE.parent
+        lines = (root / "DIVERGENCES.md").read_text(encoding="utf-8").splitlines()
+        headings = [(i, n) for i, line in enumerate(lines) for n in re.findall(r"^## DIV-(\d+) ", line)]
+        self.assertTrue(headings)
+        for i, n in headings:
+            self.assertEqual(lines[i - 2 : i], [f'<a id="div-{n}"></a>', ""], f"DIV-{n} has no stable anchor")
+        divergences = (self.out / "divergences.html").read_text(encoding="utf-8")
+        for _, n in headings:
+            self.assertIn(f'id="div-{n}"', divergences, f"DIV-{n}")
+        for source in [*root.glob("*.md"), *root.glob("docs/*.md"), *root.glob("mimihubd/*.md"), SITE / "home.md"]:
+            for anchor in re.findall(r"DIVERGENCES\.md#([^)\s\"']+)", source.read_text(encoding="utf-8")):
+                self.assertRegex(anchor, r"^div-\d+$", f"{source.name} links to DIVERGENCES.md#{anchor}")
+
     def test_a_link_into_the_repository_goes_to_github(self):
         running = (self.out / "running.html").read_text(encoding="utf-8")
         self.assertIn(f'{build.REPO_URL}/blob/main/mimihubd/debian/', running)
