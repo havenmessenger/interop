@@ -259,6 +259,64 @@ fn a_joined_member_holds_the_list_of_the_group_it_joined() {
     );
 }
 
+/// A KeyPackage asked for with `components` and `safe_aad` lists those components in its leaf's `app_components` beside
+/// the lab's own, and names the `safe_aad` ones in a `safe_aad` entry, as a room requiring them asks of a joiner; one asked
+/// for without them lists the lab's own alone.
+#[test]
+fn a_key_package_lists_the_components_and_safe_aad_it_is_asked_for() {
+    let mut lab = Lab::new(false);
+    let listed = |answer: &Value| {
+        let bytes = STANDARD.decode(bytes(answer, "bytes")).expect("b64");
+        let key_package = KeyPackageIn::tls_deserialize_exact(bytes.as_slice())
+            .expect("a KeyPackage")
+            .validate(
+                OpenMlsRustCrypto::default().crypto(),
+                ProtocolVersion::Mls10,
+            )
+            .expect("valid");
+        let dictionary = key_package
+            .leaf_node()
+            .extensions()
+            .app_data_dictionary()
+            .expect("a leaf app data dictionary")
+            .dictionary()
+            .clone();
+        let ids = |id: u16| {
+            dictionary
+                .get(&id)
+                .map(|value| mimi_core::app_components::decode_component_ids(value).expect("ids"))
+        };
+        (ids(0x0001), ids(0x0002))
+    };
+    let (components, safe_aad) = listed(&ok(
+        &mut lab,
+        json!({"op": "key_package", "user": BOB, "components": [0x0020, 0x0021], "safe_aad": [0x0020]}),
+    ));
+    let components = components.expect("app_components");
+    for id in [0x0020, 0x0021, 0x0022, 0x0023, 0x0025, 0x0027] {
+        assert!(
+            components.contains(&id),
+            "PLANT-KP-COMPONENTS-IGNORED: {id:#06x} missing from {components:?}"
+        );
+    }
+    assert_eq!(
+        safe_aad,
+        Some(vec![0x0020]),
+        "PLANT-KP-COMPONENTS-IGNORED: no safe_aad entry"
+    );
+    let (plain, plain_safe_aad) =
+        listed(&ok(&mut lab, json!({"op": "key_package", "user": CAROL})));
+    assert!(!plain.expect("app_components").contains(&0x0020));
+    assert_eq!(plain_safe_aad, None);
+    assert_eq!(
+        refusal(
+            &mut lab,
+            json!({"op": "key_package", "user": CAROL, "components": [70000]})
+        ),
+        "components: 70000 is not a component id"
+    );
+}
+
 /// Bob's KeyPackage from `other`, added by Alice in `fleet`; Bob joins in `other` from the add's Welcome and tree.
 fn join_from_other_lab(fleet: &mut Lab, other: &mut Lab) -> Result<Value, String> {
     let key_package = bytes(

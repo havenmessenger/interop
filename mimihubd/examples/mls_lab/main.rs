@@ -98,6 +98,8 @@ const SUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed2
 const PARTICIPANT_LIST_COMPONENT: u16 = 0x0022;
 /// The `app_components` component (mls-extensions §7.5): the components a group's members implement.
 const APP_COMPONENTS: u16 = 0x0001;
+/// The `safe_aad` component (mls-extensions §5): the components a member protects as safe AAD.
+const SAFE_AAD: u16 = 0x0002;
 /// The `did_webvh` code points the hub reads by default, the reference implementation's.
 const DID_WEBVH: mls_didwebvh::CodePoints = mls_didwebvh::CodePoints::DEFAULT;
 
@@ -119,11 +121,28 @@ fn supported_components(lists_did_webvh: bool) -> Vec<u16> {
 
 /// The leaf extensions of a lab client's leaf: an app data dictionary whose `app_components` lists what it supports.
 fn leaf_extensions(lists_did_webvh: bool) -> Result<Extensions<LeafNode>, String> {
+    leaf_extensions_with(lists_did_webvh, &[], &[])
+}
+
+/// [`leaf_extensions`] that also lists `more` in `app_components` and, when `safe_aad` names any, carries a `safe_aad`
+/// entry naming them: a leaf that meets a room requiring components the lab does not keep state for itself.
+fn leaf_extensions_with(
+    lists_did_webvh: bool,
+    more: &[u16],
+    safe_aad: &[u16],
+) -> Result<Extensions<LeafNode>, String> {
+    let mut ids = supported_components(lists_did_webvh);
+    for id in more {
+        if *id != APP_COMPONENTS && !ids.contains(id) {
+            ids.push(*id);
+        }
+    }
+    ids.sort_unstable();
     let mut dictionary = AppDataDictionary::new();
-    let _ = dictionary.insert(
-        APP_COMPONENTS,
-        app_components(&supported_components(lists_did_webvh)),
-    );
+    let _ = dictionary.insert(APP_COMPONENTS, app_components(&ids));
+    if !safe_aad.is_empty() {
+        let _ = dictionary.insert(SAFE_AAD, app_components(safe_aad));
+    }
     Extensions::single(Extension::AppDataDictionary(
         AppDataDictionaryExtension::new(dictionary),
     ))
@@ -234,10 +253,10 @@ impl Member {
         })
     }
 
-    fn key_package(&self) -> Result<KeyPackage, String> {
+    fn key_package(&self, more: &[u16], safe_aad: &[u16]) -> Result<KeyPackage, String> {
         let builder = KeyPackage::builder()
             .leaf_node_capabilities(capabilities(self.lists_did_webvh))
-            .leaf_node_extensions(leaf_extensions(self.lists_did_webvh)?);
+            .leaf_node_extensions(leaf_extensions_with(self.lists_did_webvh, more, safe_aad)?);
         Ok(builder
             .build(SUITE, &self.provider, &self.signer, self.credential.clone())
             .map_err(|e| format!("{e:?}"))?
@@ -426,7 +445,7 @@ impl Lab {
             u32::try_from(request["role"].as_u64().ok_or("role")?).map_err(|e| e.to_string())?;
         let key_package = match self.fetched.remove(&joiner) {
             Some(fetched) => fetched,
-            None => self.member(&joiner)?.key_package()?,
+            None => self.member(&joiner)?.key_package(&[], &[])?,
         };
         // The record after the add: the joiner's head beside the members', unless the request leaves it out.
         let record = match head_of(key_package.leaf_node().credential())? {
@@ -569,10 +588,13 @@ impl Lab {
         )
     }
 
-    /// A KeyPackage for `user`, its private keys kept here for the join, to publish through its provider.
+    /// A KeyPackage for `user`, its private keys kept here for the join, to publish through its provider. `components`
+    /// and `safe_aad` (component ids, optional) are listed in its leaf as well.
     fn key_package(&mut self, request: &Value) -> Result<Value, String> {
         let user = text(request, "user")?;
-        let key_package = self.member(&user)?.key_package()?;
+        let more = component_ids(request, "components")?;
+        let safe_aad = component_ids(request, "safe_aad")?;
+        let key_package = self.member(&user)?.key_package(&more, &safe_aad)?;
         Ok(json!({"ok": true, "bytes": STANDARD.encode(
             key_package.tls_serialize_detached().map_err(|e| format!("{e:?}"))?
         )}))
@@ -723,6 +745,22 @@ fn resolve_heads(
 }
 
 /// The participant list a group holds, as (user URI, role) pairs.
+/// The component ids `request` names under `field`: none when it names none, refused when one is not a u16.
+fn component_ids(request: &Value, field: &str) -> Result<Vec<u16>, String> {
+    match request.get(field) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(ids)) => ids
+            .iter()
+            .map(|id| {
+                id.as_u64()
+                    .and_then(|id| u16::try_from(id).ok())
+                    .ok_or_else(|| format!("{field}: {id} is not a component id"))
+            })
+            .collect(),
+        Some(other) => Err(format!("{field}: {other} is not a list of component ids")),
+    }
+}
+
 fn listed_in(group: &MlsGroup) -> Result<Vec<(String, u32)>, String> {
     let Some(bytes) = group
         .extensions()
