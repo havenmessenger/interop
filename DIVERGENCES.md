@@ -661,9 +661,11 @@ answers 201; it delivers nothing.
 
 - **Which names a CA may issue: `MIMI_CLIENT_CA_DOMAINS`.** The certificate check says which names a certificate
   carries, not which names the CA that signed it may issue. Unbound, every CA in the client bundle can issue a
-  certificate for any provider domain, and that reaches further than `/notify`: a certificate naming this hub's own
-  domain passes the JSON lane's user checks (`peer_serves_user`), so whoever holds any bundled CA's key can pull this
-  hub's users' queued messages and Welcomes (`GET /mimi/v1/message`, `/mimi/v1/welcome`, deliver-once). With
+  certificate for any provider domain, and that reaches further than `/notify`: on the JSON lane a peer whose
+  certificate names a provider passes the user check (`peer_serves_user`) for that provider's users, so whoever holds
+  any bundled CA's key can pull the messages and Welcomes this hub has queued for any other provider's users
+  (`GET /mimi/v1/message`, `/mimi/v1/welcome`, deliver-once). This hub's own users are not reachable that way: the
+  check refuses a user on this hub's domain whatever the certificate names. With
   `MIMI_CLIENT_CA_DOMAINS` set (a TOML file: per CA, by the SHA-256 of its DER, the domains it may name, exact or by a
   leftmost `*.` label), the acceptor finds which CA of the bundle anchors the presented chain, and a certificate
   authenticates a domain only when that CA is bound to it. A CA the file does not list names nothing; a binding for a
