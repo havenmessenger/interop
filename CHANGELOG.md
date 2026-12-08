@@ -15,6 +15,13 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
   participant list; a Proposal is kept for the member's next Commit. A member's own message echoed back, a message of
   another group, and a message for a member with no group are refused by name. The example now lives in
   `examples/mls_lab/` and its tests run with the crate's.
+- `mls_lab` example: a member can leave by proposal (`leave`: a Remove of its own leaf and a participant-list change
+  removing its user, as the hub holds a leave), another member commits what the room holds (`commit_held`), and a user
+  can join by external Commit (`group_info_request`, then `external_join` with the hub's signed, encrypted groupInfo
+  answer; with a `role` the Commit adds the joiner's user to the participant list). `--list-did-webvh` keeps Basic
+  credentials but lists the `did_webvh` type beside Basic, as a joiner of a room with `did_webvh` members must. In every
+  mode a member verifies each `did_webvh` leaf it meets, in the tree it joins and in each leaf a Commit adds or updates,
+  and refuses by name one whose log does not verify or does not authorize the leaf's key.
 - `mimihubd`: **the store runs in write-ahead logging.** A store made in rollback-journal mode converts on its first open,
   with its data as it was, and keeps the mode from then on. A reader no longer holds up the hub's writes, so a copy of
   the store or an operator's read does not stall requests, and `mimihubd enroll` beside a running hub works as before.

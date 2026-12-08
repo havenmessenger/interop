@@ -19,7 +19,16 @@
 //!     an application message -> {"ok":true,"kind":"application","leaf":N,"sender":"...","text":"...","bytes":"<b64>"}
 //!     a Commit               -> {"ok":true,"kind":"commit","epoch":N,"active":bool,"listed":[["<user URI>",role],...]}
 //!     a Proposal             -> {"ok":true,"kind":"proposal"}: kept for the member's next Commit
+//! {"op":"leave","by":"<user URI>"}   -> {"ok":true,"bytes":"<UpdateRequest, b64>","proposals":["<b64>",...]}
+//! {"op":"commit_held","by":"<user URI>"}   -> {"ok":true,"bytes":"<UpdateRequest, b64>","commit":"<b64>","epoch":N}
+//! {"op":"group_info_request","user":"<user URI>"}   -> {"ok":true,"bytes":"<GroupInfoRequest, b64>"}
+//! {"op":"external_join","user":"<user URI>","room":"<room URI>","response":"<GroupInfoResponse, b64>","role":N}
+//!     -> {"ok":true,"bytes":"<UpdateRequest, b64>","commit":"<b64>","epoch":N,"hub_key":"<b64>"}
 //! ```
+//!
+//! `leave`, `commit_held` and `external_join` are in `ops.rs`: a member leaving by proposal, another member committing
+//! what the room holds, and a user joining by external Commit from the room's GroupInfo (protocol-07 §3.5 and §5.6).
+//! A `commit_held` or `external_join` is settled with `accepted` or `refused` as an `add` is.
 //!
 //! A `receive` takes another member's message in the member's group as RFC 9420 §6 says a client does. A Commit's
 //! AppDataUpdates are resolved as the hub resolves them (the participant list's updates applied together, whole-value
@@ -36,6 +45,13 @@
 //! `alsoKnownAs`. Its leaves then list the `did_webvh` credential type and name the `did_webvh_heads` record in their
 //! `app_components`; `create` adds `app_components` and a record holding the creator's head to the components it is
 //! given; an `add` carries the record update with the joiner's head, or leaves it out with `"record": false`.
+//!
+//! `mls_lab --list-did-webvh` keeps Basic credentials but has every leaf list the `did_webvh` credential type and the
+//! heads record beside Basic, as a client of another provider joining a room whose members carry `did_webvh` credentials
+//! must (RFC 9420 §7.2). Listing a credential type claims the ability to validate it (RFC 9420 §5.3), so in every mode a
+//! member verifies each `did_webvh` leaf it meets (`verify.rs`): every leaf of the tree it joins, and every leaf a Commit
+//! adds or updates. One whose log does not verify, or does not authorize the leaf's key, is refused by name and the
+//! member stays where it was.
 //!
 //! An `accepted` with `"remote": true` settles an add whose joiner is a member of another provider: it joins later, from
 //! the Welcome its own provider delivers (`join`). The group carries its ratchet tree in the Welcome, so a joiner needs
@@ -85,21 +101,21 @@ fn app_components(ids: &[u16]) -> Vec<u8> {
 
 /// The MIMI room components a lab client's leaf supports: the participant list, the room metadata, the operational
 /// policy, the roles list and the base room policy (mls-extensions §5: a member's leaf lists every component its group
-/// requires), and the heads record for a `did_webvh` client.
-fn supported_components(did_webvh: bool) -> Vec<u16> {
+/// requires), and the heads record for a client that lists the `did_webvh` credential type.
+fn supported_components(lists_did_webvh: bool) -> Vec<u16> {
     let mut ids = vec![0x0022, 0x0023, 0x0024, 0x0025, 0x0027];
-    if did_webvh {
+    if lists_did_webvh {
         ids.push(DID_WEBVH.heads_component());
     }
     ids
 }
 
 /// The leaf extensions of a lab client's leaf: an app data dictionary whose `app_components` lists what it supports.
-fn leaf_extensions(did_webvh: bool) -> Result<Extensions<LeafNode>, String> {
+fn leaf_extensions(lists_did_webvh: bool) -> Result<Extensions<LeafNode>, String> {
     let mut dictionary = AppDataDictionary::new();
     let _ = dictionary.insert(
         APP_COMPONENTS,
-        app_components(&supported_components(did_webvh)),
+        app_components(&supported_components(lists_did_webvh)),
     );
     Extensions::single(Extension::AppDataDictionary(
         AppDataDictionaryExtension::new(dictionary),
@@ -169,12 +185,24 @@ struct Member {
     signer: KeySigner,
     credential: CredentialWithKey,
     group: Option<MlsGroup>,
-    /// The Welcome, the joiner, its role and the record after it, of this member's Commit the hub has not answered yet.
-    pending: Option<(Welcome, String, u32, Option<mls_didwebvh::DidWebvhHeads>)>,
+    /// This member's Commit the hub has not answered yet.
+    pending: Option<Pending>,
+    /// Whether its leaves list the `did_webvh` credential type: a `did_webvh` member, or `--list-did-webvh`.
+    lists_did_webvh: bool,
+    /// The HPKE key pair of this member's last GroupInfoRequest, to open the answer with.
+    group_info_key: Option<openmls_traits::types::HpkeKeyPair>,
+}
+
+/// A member's Commit the hub has not answered yet. The committer's group already holds it.
+enum Pending {
+    /// An add: the Welcome, the joiner, its role and the record after it.
+    Add(Welcome, String, u32, Option<mls_didwebvh::DidWebvhHeads>),
+    /// A Commit of held proposals, or an external join: once accepted, the lab's list and record are the group's.
+    Commit,
 }
 
 impl Member {
-    fn new(uri: &str, did_webvh: bool) -> Result<Self, String> {
+    fn new(uri: &str, did_webvh: bool, lists_did_webvh: bool) -> Result<Self, String> {
         let provider = OpenMlsRustCrypto::default();
         let (private, public) = provider
             .crypto()
@@ -194,18 +222,15 @@ impl Member {
             },
             group: None,
             pending: None,
+            lists_did_webvh: did_webvh || lists_did_webvh,
+            group_info_key: None,
         })
-    }
-
-    fn is_did_webvh(&self) -> bool {
-        self.credential.credential.credential_type()
-            == CredentialType::Other(DID_WEBVH.credential_type())
     }
 
     fn key_package(&self) -> Result<KeyPackage, String> {
         let builder = KeyPackage::builder()
-            .leaf_node_capabilities(capabilities(self.is_did_webvh()))
-            .leaf_node_extensions(leaf_extensions(self.is_did_webvh())?);
+            .leaf_node_capabilities(capabilities(self.lists_did_webvh))
+            .leaf_node_extensions(leaf_extensions(self.lists_did_webvh)?);
         Ok(builder
             .build(SUITE, &self.provider, &self.signer, self.credential.clone())
             .map_err(|e| format!("{e:?}"))?
@@ -215,8 +240,8 @@ impl Member {
 }
 
 /// What every leaf advertises: the suite, the app data dictionary and AppDataUpdate, Basic credentials, and the
-/// `did_webvh` credential type too for a `did_webvh` client.
-fn capabilities(did_webvh: bool) -> Capabilities {
+/// `did_webvh` credential type too for a client that lists it.
+fn capabilities(lists_did_webvh: bool) -> Capabilities {
     let types = [
         CredentialType::Basic,
         CredentialType::Other(DID_WEBVH.credential_type()),
@@ -226,7 +251,11 @@ fn capabilities(did_webvh: bool) -> Capabilities {
         Some(&[SUITE]),
         Some(&[ExtensionType::AppDataDictionary]),
         Some(&[ProposalType::AppDataUpdate]),
-        Some(if did_webvh { &types[..] } else { &types[..1] }),
+        Some(if lists_did_webvh {
+            &types[..]
+        } else {
+            &types[..1]
+        }),
     )
 }
 
@@ -251,6 +280,8 @@ struct Lab {
     fetched: HashMap<String, KeyPackage>,
     /// Whether members carry `did_webvh` credentials (`--did-webvh`).
     did_webvh: bool,
+    /// Whether Basic members list the `did_webvh` credential type (`--list-did-webvh`).
+    list_did_webvh: bool,
     /// The room's `did_webvh_heads` record, as its group holds it (did_webvh mode).
     heads: mls_didwebvh::DidWebvhHeads,
 }
@@ -262,7 +293,16 @@ impl Lab {
             listed: Vec::new(),
             fetched: HashMap::new(),
             did_webvh,
+            list_did_webvh: false,
             heads: mls_didwebvh::DidWebvhHeads::new(),
+        }
+    }
+
+    /// A lab whose Basic members list the `did_webvh` credential type (`--list-did-webvh`).
+    fn listing_did_webvh() -> Self {
+        Self {
+            list_did_webvh: true,
+            ..Self::new(false)
         }
     }
 
@@ -280,6 +320,10 @@ impl Lab {
                 Some("km_response") => self.km_response(&request),
                 Some("join") => self.join(&request),
                 Some("receive") => self.receive(&request),
+                Some("leave") => self.leave(&request),
+                Some("commit_held") => self.commit_held(&request),
+                Some("group_info_request") => self.group_info_request(&request),
+                Some("external_join") => self.external_join(&request),
                 other => Err(format!("unknown op {other:?}")),
             },
             Err(error) => Err(error.to_string()),
@@ -289,8 +333,10 @@ impl Lab {
 
     fn member(&mut self, uri: &str) -> Result<&mut Member, String> {
         if !self.members.contains_key(uri) {
-            self.members
-                .insert(uri.to_string(), Member::new(uri, self.did_webvh)?);
+            self.members.insert(
+                uri.to_string(),
+                Member::new(uri, self.did_webvh, self.list_did_webvh)?,
+            );
         }
         self.members
             .get_mut(uri)
@@ -335,8 +381,8 @@ impl Lab {
             .ciphersuite(SUITE)
             .wire_format_policy(MIXED_PLAINTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
-            .capabilities(capabilities(did_webvh))
-            .with_leaf_node_extensions(leaf_extensions(did_webvh)?)
+            .capabilities(capabilities(did_webvh || self.list_did_webvh))
+            .with_leaf_node_extensions(leaf_extensions(did_webvh || self.list_did_webvh)?)
             .map_err(|e| format!("{e:?}"))?
             .with_group_context_extensions(
                 Extensions::single(Extension::AppDataDictionary(
@@ -439,44 +485,17 @@ impl Lab {
             .map_err(|e| format!("{e:?}"))?
             .into_contents();
         let welcome = welcome.ok_or("an add has a Welcome")?;
-        // The GroupInfo and tree after the Commit, from the committer's view of the group with it applied.
-        let after_group = {
-            group
-                .merge_pending_commit(&member.provider)
-                .map_err(|e| format!("{e:?}"))?;
-            let info: MlsMessageIn = group
-                .export_group_info(member.provider.crypto(), &member.signer, false)
-                .map_err(|e| format!("{e:?}"))?
-                .into();
-            let info = match info.extract() {
-                MlsMessageBodyIn::GroupInfo(info) => info
-                    .tls_serialize_detached()
-                    .map_err(|e| format!("{e:?}"))?,
-                _ => return Err("not a GroupInfo".into()),
-            };
-            let tree = group
-                .export_ratchet_tree()
-                .tls_serialize_detached()
-                .map_err(|e| format!("{e:?}"))?;
-            (info, tree)
-        };
-        let bare_welcome = welcome
-            .tls_serialize_detached()
+        group
+            .merge_pending_commit(&member.provider)
             .map_err(|e| format!("{e:?}"))?;
-        let bundle = HandshakeBundle::Commit {
-            proposal_or_commit: commit
-                .tls_serialize_detached()
-                .map_err(|e| format!("{e:?}"))?,
-            welcome: Some(bare_welcome),
-            group_info_option: GroupInfoOption {
-                representation: GroupInfoRepresentation::Full,
-                payload: after_group.0,
-            },
-            ratchet_tree_option: [&[1u8][..], &after_group.1].concat(),
-        }
-        .encode()
-        .map_err(|e| format!("{e:?}"))?;
-        member.pending = Some((welcome, joiner, role, record));
+        let bundle = commit_bundle(
+            group,
+            &member.provider,
+            &member.signer,
+            &commit,
+            Some(&welcome),
+        )?;
+        member.pending = Some(Pending::Add(welcome, joiner, role, record));
         Ok(
             json!({"ok": true, "bytes": STANDARD.encode(bundle), "commit": STANDARD.encode(
                 commit.tls_serialize_detached().map_err(|e| format!("{e:?}"))?
@@ -488,7 +507,19 @@ impl Lab {
     fn accepted(&mut self, request: &Value) -> Result<Value, String> {
         let by = text(request, "by")?;
         let member = self.member(&by)?;
-        let (welcome, joiner, role, record) = member.pending.take().ok_or("nothing pending")?;
+        let (welcome, joiner, role, record) = match member.pending.take() {
+            Some(Pending::Add(welcome, joiner, role, record)) => (welcome, joiner, role, record),
+            Some(Pending::Commit) => {
+                let group = member.group.as_ref().ok_or("not in the group")?;
+                let (listed, heads) = (listed_in(group)?, heads_in(group)?);
+                self.listed = listed;
+                if let Some(heads) = heads {
+                    self.heads = heads;
+                }
+                return Ok(json!({"ok": true, "listed": self.listed.len()}));
+            }
+            None => return Err("nothing pending".into()),
+        };
         let tree = member
             .group
             .as_ref()
@@ -513,6 +544,7 @@ impl Lab {
         .map_err(|e| format!("{e:?}"))?
         .into_group(&joining.provider)
         .map_err(|e| format!("{e:?}"))?;
+        verify::every_leaf(&group)?;
         joining.group = Some(group);
         self.listed.push((joiner, role));
         Ok(json!({"ok": true, "listed": self.listed.len()}))
@@ -621,6 +653,7 @@ impl Lab {
         .map_err(|e| format!("{e:?}"))?
         .into_group(&joining.provider)
         .map_err(|e| format!("{e:?}"))?;
+        verify::every_leaf(&group)?;
         let epoch = group.epoch().as_u64();
         joining.group = Some(group);
         Ok(json!({"ok": true, "epoch": epoch}))
@@ -686,6 +719,96 @@ fn listed_in(group: &MlsGroup) -> Result<Vec<(String, u32)>, String> {
         .collect())
 }
 
+/// The `did_webvh_heads` record a group holds, if it holds one.
+fn heads_in(group: &MlsGroup) -> Result<Option<mls_didwebvh::DidWebvhHeads>, String> {
+    group
+        .extensions()
+        .app_data_dictionary()
+        .and_then(|extension| extension.dictionary().get(&DID_WEBVH.heads_component()))
+        .map(mls_didwebvh::DidWebvhHeads::decode)
+        .transpose()
+        .map_err(|e| format!("{e}"))
+}
+
+/// Set in `updater` the value each component takes after `proposals`, resolved as the hub resolves them: the
+/// participant list's updates applied together, whole-value components replaced, the `did_webvh_heads` record merged.
+fn resolve_app_data<'p>(
+    updater: &mut openmls::group::AppDataDictionaryUpdater<'_>,
+    proposals: impl Iterator<Item = &'p AppDataUpdateProposal>,
+) -> Result<(), String> {
+    let mut by_component: Vec<(u16, Vec<ComponentChange<'p>>)> = Vec::new();
+    for proposal in proposals {
+        let change = match proposal.operation() {
+            AppDataUpdateOperation::Remove => ComponentChange::Remove,
+            AppDataUpdateOperation::Update(data) => ComponentChange::Update(data.as_slice()),
+        };
+        match by_component
+            .iter_mut()
+            .find(|(id, _)| *id == proposal.component_id())
+        {
+            Some((_, changes)) => changes.push(change),
+            None => by_component.push((proposal.component_id(), vec![change])),
+        }
+    }
+    for (component, changes) in &by_component {
+        let before = updater.old_value(*component);
+        let value = if *component == DID_WEBVH.heads_component() {
+            Some(resolve_heads(before, changes)?)
+        } else {
+            resolve_component(*component, before, changes).map_err(|e| format!("{e:?}"))?
+        };
+        match value {
+            Some(value) => updater.set(openmls::component::ComponentData::from_parts(
+                *component,
+                value.into(),
+            )),
+            None => updater.remove(component),
+        }
+    }
+    Ok(())
+}
+
+/// The UpdateRequest for a Commit the committer's group already holds: the Commit, its Welcome if it has one, and the
+/// Full GroupInfo and full ratchet tree after it, as a tracked room's Commit must carry them.
+fn commit_bundle(
+    group: &MlsGroup,
+    provider: &OpenMlsRustCrypto,
+    signer: &KeySigner,
+    commit: &MlsMessageOut,
+    welcome: Option<&Welcome>,
+) -> Result<Vec<u8>, String> {
+    let info: MlsMessageIn = group
+        .export_group_info(provider.crypto(), signer, false)
+        .map_err(|e| format!("{e:?}"))?
+        .into();
+    let info = match info.extract() {
+        MlsMessageBodyIn::GroupInfo(info) => info
+            .tls_serialize_detached()
+            .map_err(|e| format!("{e:?}"))?,
+        _ => return Err("not a GroupInfo".into()),
+    };
+    let tree = group
+        .export_ratchet_tree()
+        .tls_serialize_detached()
+        .map_err(|e| format!("{e:?}"))?;
+    HandshakeBundle::Commit {
+        proposal_or_commit: commit
+            .tls_serialize_detached()
+            .map_err(|e| format!("{e:?}"))?,
+        welcome: welcome
+            .map(|welcome| welcome.tls_serialize_detached())
+            .transpose()
+            .map_err(|e| format!("{e:?}"))?,
+        group_info_option: GroupInfoOption {
+            representation: GroupInfoRepresentation::Full,
+            payload: info,
+        },
+        ratchet_tree_option: [&[1u8][..], &tree].concat(),
+    }
+    .encode()
+    .map_err(|e| format!("{e:?}"))
+}
+
 /// A sender's name: the identity of a Basic credential, the empty string for any other.
 fn sender_name(credential: &Credential) -> String {
     if credential.credential_type() == CredentialType::Basic {
@@ -735,39 +858,8 @@ impl Lab {
             }
             ProcessedMessageContent::StagedCommitMessage(staged) => *staged,
             ProcessedMessageContent::UnresolvedAppDataCommit(unresolved) => {
-                let mut by_component: Vec<(u16, Vec<ComponentChange<'_>>)> = Vec::new();
-                for proposal in unresolved.app_data_update_proposals() {
-                    let change = match proposal.operation() {
-                        AppDataUpdateOperation::Remove => ComponentChange::Remove,
-                        AppDataUpdateOperation::Update(data) => {
-                            ComponentChange::Update(data.as_slice())
-                        }
-                    };
-                    match by_component
-                        .iter_mut()
-                        .find(|(id, _)| *id == proposal.component_id())
-                    {
-                        Some((_, changes)) => changes.push(change),
-                        None => by_component.push((proposal.component_id(), vec![change])),
-                    }
-                }
                 let mut updater = group.app_data_dictionary_updater();
-                for (component, changes) in &by_component {
-                    let before = updater.old_value(*component);
-                    let value = if *component == DID_WEBVH.heads_component() {
-                        Some(resolve_heads(before, changes)?)
-                    } else {
-                        resolve_component(*component, before, changes)
-                            .map_err(|e| format!("{e:?}"))?
-                    };
-                    match value {
-                        Some(value) => updater.set(openmls::component::ComponentData::from_parts(
-                            *component,
-                            value.into(),
-                        )),
-                        None => updater.remove(component),
-                    }
-                }
+                resolve_app_data(&mut updater, unresolved.app_data_update_proposals())?;
                 let changes = updater.changes();
                 group
                     .stage_app_data_commit(&member.provider, *unresolved, changes)
@@ -781,19 +873,14 @@ impl Lab {
                 return Err("an external join proposal: the lab takes none".into());
             }
         };
+        verify::what_a_commit_brings(&staged)?;
         group
             .merge_staged_commit(&member.provider, staged)
             .map_err(|e| format!("{e:?}"))?;
         let epoch = group.epoch().as_u64();
         let active = group.is_active();
         let listed = listed_in(group)?;
-        let heads = group
-            .extensions()
-            .app_data_dictionary()
-            .and_then(|extension| extension.dictionary().get(&DID_WEBVH.heads_component()))
-            .map(mls_didwebvh::DidWebvhHeads::decode)
-            .transpose()
-            .map_err(|e| format!("{e}"))?;
+        let heads = heads_in(group)?;
         if active {
             self.listed.clone_from(&listed);
             if let Some(heads) = heads {
@@ -808,7 +895,11 @@ impl Lab {
 }
 
 fn main() {
-    let mut lab = Lab::new(std::env::args().any(|arg| arg == "--did-webvh"));
+    let mut lab = if std::env::args().any(|arg| arg == "--list-did-webvh") {
+        Lab::listing_did_webvh()
+    } else {
+        Lab::new(std::env::args().any(|arg| arg == "--did-webvh"))
+    };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -818,6 +909,9 @@ fn main() {
         let _ = stdout.flush();
     }
 }
+
+mod ops;
+mod verify;
 
 #[cfg(test)]
 mod tests;

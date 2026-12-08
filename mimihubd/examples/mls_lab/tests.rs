@@ -4,27 +4,27 @@ use serde_json::{json, Value};
 
 use super::Lab;
 
-const ROOM: &str = "mimi://hub.example/r/lab";
-const ALICE: &str = "mimi://a.example/u/alice";
-const BOB: &str = "mimi://b.example/u/bob";
-const CAROL: &str = "mimi://a.example/u/carol";
+pub(crate) const ROOM: &str = "mimi://hub.example/r/lab";
+pub(crate) const ALICE: &str = "mimi://a.example/u/alice";
+pub(crate) const BOB: &str = "mimi://b.example/u/bob";
+pub(crate) const CAROL: &str = "mimi://a.example/u/carol";
 
-fn ask(lab: &mut Lab, request: Value) -> Value {
+pub(crate) fn ask(lab: &mut Lab, request: Value) -> Value {
     lab.answer(&request.to_string())
 }
 
-fn ok(lab: &mut Lab, request: Value) -> Value {
+pub(crate) fn ok(lab: &mut Lab, request: Value) -> Value {
     let answer = ask(lab, request.clone());
     assert_eq!(answer["ok"], true, "{request} -> {answer}");
     answer
 }
 
-fn bytes(answer: &Value, field: &str) -> String {
+pub(crate) fn bytes(answer: &Value, field: &str) -> String {
     answer[field].as_str().expect("bytes").to_string()
 }
 
 /// Alice makes the room and adds Bob, who joins: the room's group at epoch 1 with both of them.
-fn room_of_two(lab: &mut Lab) {
+pub(crate) fn room_of_two(lab: &mut Lab) {
     ok(
         lab,
         json!({"op": "create", "room": ROOM, "creator": ALICE, "creator_role": 2, "components": []}),
@@ -36,7 +36,7 @@ fn room_of_two(lab: &mut Lab) {
     ok(lab, json!({"op": "accepted", "by": ALICE}));
 }
 
-fn send(lab: &mut Lab, by: &str, text: &str) -> String {
+pub(crate) fn send(lab: &mut Lab, by: &str, text: &str) -> String {
     bytes(
         &ok(lab, json!({"op": "message", "by": by, "text": text})),
         "bytes",
@@ -172,7 +172,7 @@ fn a_remote_joiner_joins_with_the_inbox_tree_and_reads_the_room() {
     assert_eq!(read["sender"], BOB);
 }
 
-fn refusal(lab: &mut Lab, request: Value) -> String {
+pub(crate) fn refusal(lab: &mut Lab, request: Value) -> String {
     let answer = ask(lab, request.clone());
     assert_eq!(answer["ok"], false, "{request} was taken: {answer}");
     answer["error"].as_str().expect("an error").to_string()
