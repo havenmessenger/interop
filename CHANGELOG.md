@@ -6,6 +6,11 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mls_lab` example: a `receive` op reads what a member's provider delivered. An application message answers its text
+  and sender; a Commit is merged, its AppDataUpdates resolved as the hub resolves them, and answers the new epoch and
+  participant list; a Proposal is kept for the member's next Commit. A member's own message echoed back, a message of
+  another group, and a message for a member with no group are refused by name. The example now lives in
+  `examples/mls_lab/` and its tests run with the crate's.
 - `mimihubd`: **the store runs in write-ahead logging.** A store made in rollback-journal mode converts on its first open,
   with its data as it was, and keeps the mode from then on. A reader no longer holds up the hub's writes, so a copy of
   the store or an operator's read does not stall requests, and `mimihubd enroll` beside a running hub works as before.

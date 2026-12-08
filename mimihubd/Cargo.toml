@@ -17,6 +17,12 @@ publish = false
 name = "mimihubd"
 path = "src/main.rs"
 
+# The lab MLS client walks drive; its tests run with the crate's.
+[[example]]
+name = "mls_lab"
+path = "examples/mls_lab/main.rs"
+test = true
+
 [dependencies]
 mimi-core = { path = ".." }
 mimihubd-api = { path = "../mimihubd-api" }

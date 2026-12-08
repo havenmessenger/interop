@@ -13,8 +13,23 @@
 //! {"op":"key_package","user":"<user URI>"}                          -> {"ok":true,"bytes":"<KeyPackage, b64>"}
 //! {"op":"km_request","by":"<user URI>","target":"<user URI>","room":"<room URI>"} -> a signed KeyMaterialRequest
 //! {"op":"km_response","joiner":"<user URI>","response":"<b64>"}    the KeyPackage a keyMaterial answer gave, for an add
-//! {"op":"join","user":"<user URI>","welcome":"<b64>"}              join from a Welcome a member's provider delivered
+//! {"op":"join","user":"<user URI>","welcome":"<b64>","ratchet_tree_option":"<b64>"}
+//!                                       join from a Welcome a member's provider delivered, with the tree its inbox gave
+//! {"op":"receive","user":"<user URI>","message":"<MLSMessage, b64>"}  read what a member's provider delivered:
+//!     an application message -> {"ok":true,"kind":"application","leaf":N,"sender":"...","text":"...","bytes":"<b64>"}
+//!     a Commit               -> {"ok":true,"kind":"commit","epoch":N,"active":bool,"listed":[["<user URI>",role],...]}
+//!     a Proposal             -> {"ok":true,"kind":"proposal"}: kept for the member's next Commit
 //! ```
+//!
+//! A `receive` takes another member's message in the member's group as RFC 9420 §6 says a client does. A Commit's
+//! AppDataUpdates are resolved as the hub resolves them (the participant list's updates applied together, whole-value
+//! components replaced, the `did_webvh_heads` record merged), its result merged, and the lab's list becomes the one the
+//! group now holds. A member cannot read its own messages back: openmls keeps no key to open them, so the hub's echo of
+//! one is refused by name, as is a message for a member with no group, another group's message, and a Welcome (read
+//! with `join`).
+//!
+//! The lab keeps every member's keys and groups in memory only: a walk that receives keeps one `mls_lab` process for
+//! its whole run.
 //!
 //! `mls_lab --did-webvh` gives every member a `did_webvh` credential (draft-atwood-mls-didwebvh-credential) in place of
 //! a Basic one: a one-entry did:webvh log authorizing the member's MLS signature key and naming its user URI in
@@ -41,9 +56,10 @@ use std::io::{BufRead, Write};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use mimi_core::app_data::{resolve_component, ComponentChange};
 use mimi_core::participant_list::{
-    encode_participant_list_data, encode_participant_list_update, ParticipantListData,
-    ParticipantListUpdate, UserRolePair,
+    decode_participant_list_data, encode_participant_list_data, encode_participant_list_update,
+    ParticipantListData, ParticipantListUpdate, UserRolePair,
 };
 use mimi_core::protocol_wire::{GroupInfoOption, GroupInfoRepresentation, HandshakeBundle};
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
@@ -240,6 +256,37 @@ struct Lab {
 }
 
 impl Lab {
+    fn new(did_webvh: bool) -> Self {
+        Self {
+            members: HashMap::new(),
+            listed: Vec::new(),
+            fetched: HashMap::new(),
+            did_webvh,
+            heads: mls_didwebvh::DidWebvhHeads::new(),
+        }
+    }
+
+    /// One request line in, one answer out.
+    fn answer(&mut self, line: &str) -> Value {
+        match serde_json::from_str::<Value>(line) {
+            Ok(request) => match request["op"].as_str() {
+                Some("create") => self.create(&request),
+                Some("add") => self.add(&request),
+                Some("accepted") => self.accepted(&request),
+                Some("refused") => self.refused(&request),
+                Some("message") => self.message(&request),
+                Some("key_package") => self.key_package(&request),
+                Some("km_request") => self.km_request(&request),
+                Some("km_response") => self.km_response(&request),
+                Some("join") => self.join(&request),
+                Some("receive") => self.receive(&request),
+                other => Err(format!("unknown op {other:?}")),
+            },
+            Err(error) => Err(error.to_string()),
+        }
+        .unwrap_or_else(|error| json!({"ok": false, "error": error}))
+    }
+
     fn member(&mut self, uri: &str) -> Result<&mut Member, String> {
         if !self.members.contains_key(uri) {
             self.members
@@ -548,6 +595,20 @@ impl Lab {
                 Welcome::tls_deserialize_exact(bytes.as_slice()).map_err(|e| format!("{e:?}"))?
             }
         };
+        // A hub's inbox gives a Welcome's `RatchetTreeOption` beside it: a full tree (representation 1) is joined with.
+        let tree = match request.get("ratchet_tree_option").and_then(Value::as_str) {
+            Some(option) => {
+                let option = STANDARD.decode(option).map_err(|e| e.to_string())?;
+                match option.split_first() {
+                    Some((1, tree)) => Some(
+                        RatchetTreeIn::tls_deserialize_exact(tree)
+                            .map_err(|e| format!("the ratchet tree: {e:?}"))?,
+                    ),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
         let joining = self.member(&user)?;
         let group = StagedWelcome::new_from_welcome(
             &joining.provider,
@@ -555,7 +616,7 @@ impl Lab {
                 .wire_format_policy(MIXED_PLAINTEXT_WIRE_FORMAT_POLICY)
                 .build(),
             welcome,
-            None,
+            tree,
         )
         .map_err(|e| format!("{e:?}"))?
         .into_group(&joining.provider)
@@ -586,35 +647,177 @@ fn text(request: &Value, field: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{field} missing"))
 }
 
-fn main() {
-    let mut lab = Lab {
-        members: HashMap::new(),
-        listed: Vec::new(),
-        fetched: HashMap::new(),
-        did_webvh: std::env::args().any(|arg| arg == "--did-webvh"),
-        heads: mls_didwebvh::DidWebvhHeads::new(),
+/// The `did_webvh_heads` record after a Commit's updates to it: each update's heads merged into the record before it.
+/// The record is never removed. The hub resolves it the same way.
+fn resolve_heads(
+    before: Option<&[u8]>,
+    changes: &[ComponentChange<'_>],
+) -> Result<Vec<u8>, String> {
+    let mut record = match before {
+        Some(bytes) => mls_didwebvh::DidWebvhHeads::decode(bytes).map_err(|e| format!("{e}"))?,
+        None => mls_didwebvh::DidWebvhHeads::new(),
     };
+    for change in changes {
+        let ComponentChange::Update(update) = change else {
+            return Err("the did_webvh_heads record is never removed".into());
+        };
+        let update = mls_didwebvh::DidWebvhHeads::decode(update).map_err(|e| format!("{e}"))?;
+        for head in update.heads() {
+            record.insert(head.clone());
+        }
+    }
+    record.encode().map_err(|e| format!("{e}"))
+}
+
+/// The participant list a group holds, as (user URI, role) pairs.
+fn listed_in(group: &MlsGroup) -> Result<Vec<(String, u32)>, String> {
+    let Some(bytes) = group
+        .extensions()
+        .app_data_dictionary()
+        .and_then(|extension| extension.dictionary().get(&PARTICIPANT_LIST_COMPONENT))
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(decode_participant_list_data(bytes)
+        .map_err(|e| format!("{e:?}"))?
+        .participants
+        .into_iter()
+        .map(|pair| (pair.user_uri, pair.role_index))
+        .collect())
+}
+
+/// A sender's name: the identity of a Basic credential, the empty string for any other.
+fn sender_name(credential: &Credential) -> String {
+    if credential.credential_type() == CredentialType::Basic {
+        String::from_utf8_lossy(credential.serialized_content()).into_owned()
+    } else {
+        String::new()
+    }
+}
+
+impl Lab {
+    /// `user` reads an MLSMessage its provider delivered: an application message, a Commit, or a Proposal.
+    fn receive(&mut self, request: &Value) -> Result<Value, String> {
+        let user = text(request, "user")?;
+        let bytes = STANDARD
+            .decode(text(request, "message")?)
+            .map_err(|e| e.to_string())?;
+        let message = MlsMessageIn::tls_deserialize_exact(bytes.as_slice())
+            .map_err(|e| format!("not an MLSMessage: {e:?}"))?
+            .try_into_protocol_message()
+            .map_err(|_| "not a PublicMessage or PrivateMessage (a Welcome is read with join)")?;
+        let member = self.members.get_mut(&user).ok_or("no such member")?;
+        let group = member.group.as_mut().ok_or("not in the group")?;
+        if message.group_id() != group.group_id() {
+            return Err("another group's message".into());
+        }
+        let processed = group
+            .process_message(&member.provider, message)
+            .map_err(|e| format!("{e:?}"))?;
+        let leaf = match processed.sender() {
+            Sender::Member(index) => Some(index.u32()),
+            _ => None,
+        };
+        let sender = sender_name(processed.credential());
+        let staged = match processed.into_content() {
+            ProcessedMessageContent::ApplicationMessage(message) => {
+                let bytes = message.into_bytes();
+                return Ok(
+                    json!({"ok": true, "kind": "application", "leaf": leaf, "sender": sender,
+                    "text": String::from_utf8_lossy(&bytes), "bytes": STANDARD.encode(&bytes)}),
+                );
+            }
+            ProcessedMessageContent::ProposalMessage(proposal) => {
+                group
+                    .store_pending_proposal(member.provider.storage(), *proposal)
+                    .map_err(|e| format!("{e:?}"))?;
+                return Ok(json!({"ok": true, "kind": "proposal", "leaf": leaf, "sender": sender}));
+            }
+            ProcessedMessageContent::StagedCommitMessage(staged) => *staged,
+            ProcessedMessageContent::UnresolvedAppDataCommit(unresolved) => {
+                let mut by_component: Vec<(u16, Vec<ComponentChange<'_>>)> = Vec::new();
+                for proposal in unresolved.app_data_update_proposals() {
+                    let change = match proposal.operation() {
+                        AppDataUpdateOperation::Remove => ComponentChange::Remove,
+                        AppDataUpdateOperation::Update(data) => {
+                            ComponentChange::Update(data.as_slice())
+                        }
+                    };
+                    match by_component
+                        .iter_mut()
+                        .find(|(id, _)| *id == proposal.component_id())
+                    {
+                        Some((_, changes)) => changes.push(change),
+                        None => by_component.push((proposal.component_id(), vec![change])),
+                    }
+                }
+                let mut updater = group.app_data_dictionary_updater();
+                for (component, changes) in &by_component {
+                    let before = updater.old_value(*component);
+                    let value = if *component == DID_WEBVH.heads_component() {
+                        Some(resolve_heads(before, changes)?)
+                    } else {
+                        resolve_component(*component, before, changes)
+                            .map_err(|e| format!("{e:?}"))?
+                    };
+                    match value {
+                        Some(value) => updater.set(openmls::component::ComponentData::from_parts(
+                            *component,
+                            value.into(),
+                        )),
+                        None => updater.remove(component),
+                    }
+                }
+                let changes = updater.changes();
+                group
+                    .stage_app_data_commit(&member.provider, *unresolved, changes)
+                    .map_err(|e| format!("{e:?}"))?
+            }
+            ProcessedMessageContent::OwnPrivateMessage
+            | ProcessedMessageContent::OwnPendingCommit => {
+                return Err("the member's own message: it cannot read it back".into());
+            }
+            ProcessedMessageContent::ExternalJoinProposalMessage(_) => {
+                return Err("an external join proposal: the lab takes none".into());
+            }
+        };
+        group
+            .merge_staged_commit(&member.provider, staged)
+            .map_err(|e| format!("{e:?}"))?;
+        let epoch = group.epoch().as_u64();
+        let active = group.is_active();
+        let listed = listed_in(group)?;
+        let heads = group
+            .extensions()
+            .app_data_dictionary()
+            .and_then(|extension| extension.dictionary().get(&DID_WEBVH.heads_component()))
+            .map(mls_didwebvh::DidWebvhHeads::decode)
+            .transpose()
+            .map_err(|e| format!("{e}"))?;
+        if active {
+            self.listed.clone_from(&listed);
+            if let Some(heads) = heads {
+                self.heads = heads;
+            }
+        }
+        Ok(
+            json!({"ok": true, "kind": "commit", "leaf": leaf, "sender": sender, "epoch": epoch,
+            "active": active, "listed": listed}),
+        )
+    }
+}
+
+fn main() {
+    let mut lab = Lab::new(std::env::args().any(|arg| arg == "--did-webvh"));
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
-        let answer = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => match request["op"].as_str() {
-                Some("create") => lab.create(&request),
-                Some("add") => lab.add(&request),
-                Some("accepted") => lab.accepted(&request),
-                Some("refused") => lab.refused(&request),
-                Some("message") => lab.message(&request),
-                Some("key_package") => lab.key_package(&request),
-                Some("km_request") => lab.km_request(&request),
-                Some("km_response") => lab.km_response(&request),
-                Some("join") => lab.join(&request),
-                other => Err(format!("unknown op {other:?}")),
-            },
-            Err(error) => Err(error.to_string()),
-        }
-        .unwrap_or_else(|error| json!({"ok": false, "error": error}));
+        let answer = lab.answer(&line);
         let _ = writeln!(stdout, "{answer}");
         let _ = stdout.flush();
     }
 }
+
+#[cfg(test)]
+mod tests;
