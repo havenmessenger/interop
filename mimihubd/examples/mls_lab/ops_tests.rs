@@ -316,8 +316,12 @@ fn a_did_webvh_leaf_that_does_not_verify_is_refused_where_a_member_meets_it() {
         json!({"op": "accepted", "by": ALICE, "remote": true}),
     );
     let mut other = Lab::listing_did_webvh();
-    let why =
-        join_from_other_lab(&mut fleet, &mut other).expect_err("the tree holds a forged leaf");
+    let why = match join_from_other_lab(&mut fleet, &mut other) {
+        Ok(joined) => panic!(
+            "PLANT-LIST-WITHOUT-VERIFY: a member joined a tree with a did_webvh leaf it did not verify: {joined}"
+        ),
+        Err(why) => why,
+    };
     assert!(
         why.contains("does not authorize its key"),
         "PLANT-LIST-WITHOUT-VERIFY: a member joined a tree with a did_webvh leaf it did not verify: {why}"
