@@ -244,6 +244,21 @@ fn a_listing_member_joins_a_did_webvh_room_and_reads_it() {
     assert_eq!(read["text"], "hello from the fleet");
 }
 
+/// A member who joined from a Welcome holds the room's list as the group it joined holds it, so its own next Commit
+/// changes that list and not an empty one.
+#[test]
+fn a_joined_member_holds_the_list_of_the_group_it_joined() {
+    let mut fleet = Lab::new(true);
+    alice_alone(&mut fleet);
+    let mut other = Lab::listing_did_webvh();
+    join_from_other_lab(&mut fleet, &mut other).expect("Bob joins");
+    assert_eq!(
+        other.listed,
+        vec![(ALICE.to_string(), 2), (BOB.to_string(), 3)],
+        "PLANT-JOINED-LIST-EMPTY: a joiner's list is not the joined group's"
+    );
+}
+
 /// Bob's KeyPackage from `other`, added by Alice in `fleet`; Bob joins in `other` from the add's Welcome and tree.
 fn join_from_other_lab(fleet: &mut Lab, other: &mut Lab) -> Result<Value, String> {
     let key_package = bytes(

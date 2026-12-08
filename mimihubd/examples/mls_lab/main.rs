@@ -662,7 +662,10 @@ impl Lab {
         .map_err(|e| format!("{e:?}"))?;
         verify::every_leaf(&group)?;
         let epoch = group.epoch().as_u64();
+        // The list a joiner's next Commit changes is the one the group it joined holds.
+        let listed = listed_in(&group)?;
         joining.group = Some(group);
+        self.listed = listed;
         Ok(json!({"ok": true, "epoch": epoch}))
     }
 
