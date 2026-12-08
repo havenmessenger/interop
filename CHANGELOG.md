@@ -6,6 +6,9 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- `mls_lab` example: `key_package` takes optional `components` and `safe_aad` lists of component ids. Its leaf then
+  lists those components in `app_components` beside the lab's own, and names the `safe_aad` ones in a `safe_aad` entry,
+  so a lab client can be added to a room that requires components the lab keeps no state for.
 - `mls_lab` example: a member who joins from a Welcome holds the participant list of the group it joined, so its next
   Commit (an add, say) changes that list. It held an empty list before, and a hub refused such a Commit's GroupInfo.
 - `mls_lab` example: a message with `"content": true` is sent as MIMI content (one rendered
