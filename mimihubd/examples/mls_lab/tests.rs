@@ -70,7 +70,10 @@ fn reads_across_a_commit(did_webvh: bool) {
         json!({"op": "receive", "user": BOB, "message": bytes(&add, "commit")}),
     );
     assert_eq!(read["kind"], "commit");
-    assert_eq!(read["epoch"], 2);
+    assert_eq!(
+        read["epoch"], 2,
+        "PLANT-RECEIVE-SKIPS-COMMIT: the Commit left the reader's group where it was: {read}"
+    );
     assert_eq!(read["active"], true);
     assert_eq!(
         read["listed"],
