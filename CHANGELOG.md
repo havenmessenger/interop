@@ -6,6 +6,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: every 429 carries `Retry-After`, the seconds until the window that refused ends: the provider path's
+  `key-material-rate-limited` (the UTC hour) and the client lane's `client-rate-limited` (the UTC minute, or the UTC
+  hour for keyMaterial requests for one target). The two problems' detail now says which window and points at
+  `Retry-After`; the lane's said "retry after a minute" also for the hour-long per-target limit.
 - mimihubd: a peer's `GET /mimi/v1/welcome` answers, to a request with `Accept: application/json`, the Welcome with the
   room and the `RatchetTreeOption` it was queued with, as the operator's `operator/welcome` does; without that header
   it answers the bytes, as before.

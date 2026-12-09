@@ -247,20 +247,28 @@ async fn a_requester_past_the_per_target_limit_is_told_to_wait() {
                 .await
                 .unwrap();
             let status = response.status();
+            let wait = response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .map(|value| value.to_str().unwrap().parse::<u64>().unwrap());
             let body = response.into_body().collect().await.unwrap().to_bytes();
-            (status, String::from_utf8_lossy(&body).to_string())
+            (status, String::from_utf8_lossy(&body).to_string(), wait)
         }
     };
     for _ in 0..crate::client_lane_relay::KEY_MATERIAL_PER_TARGET_PER_HOUR {
         assert_eq!(status_for(TARGET, "bob").await.0, StatusCode::OK);
     }
-    let (status, body) = status_for(TARGET, "bob").await;
+    let (status, body, wait) = status_for(TARGET, "bob").await;
     assert_eq!(
         status,
         StatusCode::TOO_MANY_REQUESTS,
         "PLANT-KM-PROVIDER-RATE: a request past the per-target limit was answered"
     );
     assert!(body.contains("key-material-rate-limited"), "{body}");
+    assert!(
+        matches!(wait, Some(1..=3600)),
+        "PLANT-KM-PROVIDER-RETRY-AFTER: the 429 does not say when the hour ends: {wait:?}"
+    );
     assert_eq!(
         status_for("mimi://havenmessenger.com/u/carol", "carol")
             .await

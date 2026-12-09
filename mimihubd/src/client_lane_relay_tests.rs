@@ -63,27 +63,82 @@ fn a_request_for_someone_else_or_unsigned_is_refused() {
     );
 }
 
+/// 1_700_000_000 is 20 s into its UTC minute and 800 s into its UTC hour.
+const NOW: i64 = 1_700_000_000;
+const MINUTE_LEFT: u64 = 40;
+const HOUR_LEFT: u64 = 2_800;
+
 /// Revert check: drop the per-target count and the sixth request for one target is admitted.
 #[test]
 fn the_caps_hold_per_user_and_per_target() {
     let cap = KeyMaterialCap::default();
-    let now = 1_700_000_000;
     for _ in 0..KEY_MATERIAL_PER_TARGET_PER_HOUR {
-        assert!(cap.admit(ALICE, BOB, now));
+        assert!(cap.admit(ALICE, BOB, NOW).is_ok());
     }
     assert!(
-        !cap.admit(ALICE, BOB, now),
+        cap.admit(ALICE, BOB, NOW).is_err(),
         "PLANT-LANE-KM-PER-TARGET: one user cannot spend another's KeyPackages past the cap"
     );
     assert!(
-        cap.admit("mimi://a.example/u/carol", BOB, now),
+        cap.admit("mimi://a.example/u/carol", BOB, NOW).is_ok(),
         "another requester has its own count"
     );
     let cap = KeyMaterialCap::default();
     let admitted = (0..100)
-        .filter(|at| cap.admit(ALICE, &format!("mimi://b.example/u/user{at}"), now))
+        .filter(|at| {
+            cap.admit(ALICE, &format!("mimi://b.example/u/user{at}"), NOW)
+                .is_ok()
+        })
         .count();
     assert_eq!(admitted, KEY_MATERIAL_PER_MINUTE as usize);
+}
+
+/// Each refusal says when its own window ends: the per-target limit the end of the UTC hour, the per-user limit the end
+/// of the UTC minute, and both at once the later. Revert check: give the per-target refusal the minute's end, and a
+/// client told 40 s is refused again for most of an hour.
+#[test]
+fn a_refusal_waits_for_the_window_that_refused() {
+    let cap = KeyMaterialCap::default();
+    for _ in 0..KEY_MATERIAL_PER_TARGET_PER_HOUR {
+        assert!(cap.admit(ALICE, BOB, NOW).is_ok());
+    }
+    assert_eq!(
+        cap.admit(ALICE, BOB, NOW),
+        Err(HOUR_LEFT),
+        "PLANT-LANE-KM-TARGET-WAIT: the per-target refusal is not told the end of the hour"
+    );
+
+    let cap = KeyMaterialCap::default();
+    for at in 0..KEY_MATERIAL_PER_MINUTE {
+        assert!(cap
+            .admit(ALICE, &format!("mimi://b.example/u/user{at}"), NOW)
+            .is_ok());
+    }
+    assert_eq!(
+        cap.admit(ALICE, "mimi://b.example/u/one-more", NOW),
+        Err(MINUTE_LEFT),
+        "PLANT-LANE-KM-USER-WAIT: the per-user refusal is not told the end of the minute"
+    );
+
+    let cap = KeyMaterialCap::default();
+    for _ in 0..KEY_MATERIAL_PER_TARGET_PER_HOUR {
+        assert!(cap.admit(ALICE, BOB, NOW).is_ok());
+    }
+    for at in KEY_MATERIAL_PER_TARGET_PER_HOUR..KEY_MATERIAL_PER_MINUTE {
+        let _ = cap.admit(ALICE, &format!("mimi://b.example/u/user{at}"), NOW);
+    }
+    assert_eq!(
+        cap.admit(ALICE, BOB, NOW),
+        Err(HOUR_LEFT),
+        "both refused: the later end"
+    );
+
+    let peers = PeerKeyMaterialCap::default();
+    for _ in 0..KEY_MATERIAL_PER_TARGET_PER_HOUR {
+        assert!(peers.admit("a.example", BOB, NOW).is_ok());
+    }
+    assert_eq!(peers.admit("a.example", BOB, NOW), Err(HOUR_LEFT));
+    assert_eq!(window_left(NOW + 2_799, 3600), 1, "never 0");
 }
 
 #[test]

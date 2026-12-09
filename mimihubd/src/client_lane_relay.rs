@@ -48,45 +48,70 @@ pub struct PeerKeyMaterialCap {
     per_provider_target: Mutex<HashMap<(String, String), (i64, u32)>>,
 }
 
+/// The seconds from `now` until the UTC window of `length` seconds that holds it ends: when a cap counting in that
+/// window takes requests again. At least 1.
+pub fn window_left(now: i64, length: i64) -> u64 {
+    u64::try_from(length - now.rem_euclid(length))
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// Count one request for `key` in the window of `length` seconds holding `now`; `Err` with the seconds until that window
+/// ends when the count is past `limit`.
 fn count<K: std::hash::Hash + Eq>(
     counts: &Mutex<HashMap<K, (i64, u32)>>,
     key: K,
-    window: i64,
+    now: i64,
+    length: i64,
     limit: u32,
-) -> bool {
+) -> Result<(), u64> {
+    let window = now.div_euclid(length);
     let mut counts = counts
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     counts.retain(|_, (at, _)| *at == window);
     let entry = counts.entry(key).or_insert((window, 0));
     entry.1 = entry.1.saturating_add(1);
-    entry.1 <= limit
+    if entry.1 <= limit {
+        Ok(())
+    } else {
+        Err(window_left(now, length))
+    }
 }
 
 impl KeyMaterialCap {
-    /// Count one request by `user` for `target` at `now` (seconds); false when either limit is passed.
-    pub fn admit(&self, user: &str, target: &str, now: i64) -> bool {
+    /// Count one request by `user` for `target` at `now` (seconds); `Err` with the seconds until the user may ask again
+    /// when either limit is passed: the end of the UTC minute for the per-user limit, of the UTC hour for the per-target
+    /// one, and the later of the two when both are passed.
+    pub fn admit(&self, user: &str, target: &str, now: i64) -> Result<(), u64> {
         let user_ok = count(
             &self.per_user,
             user.to_string(),
-            now / 60,
+            now,
+            60,
             KEY_MATERIAL_PER_MINUTE,
         );
         let target_ok = count(
             &self.per_target,
             (user.to_string(), mimi_core::uri::canonical(target)),
-            now / 3600,
+            now,
+            3600,
             KEY_MATERIAL_PER_TARGET_PER_HOUR,
         );
-        user_ok && target_ok
+        match (user_ok, target_ok) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(wait), Ok(())) | (Ok(()), Err(wait)) => Err(wait),
+            (Err(user_wait), Err(target_wait)) => Err(user_wait.max(target_wait)),
+        }
     }
 }
 
 impl PeerKeyMaterialCap {
     /// Count one provider-path request at `now` (seconds) from the peer whose proof authenticated `provider`, for
-    /// `target`; false when the hourly limit is passed. A refused request is not counted.
-    pub fn admit(&self, provider: &str, target: &str, now: i64) -> bool {
-        let window = now / 3600;
+    /// `target`; `Err` with the seconds until the UTC hour ends when the hourly limit is passed. A refused request is
+    /// not counted.
+    pub fn admit(&self, provider: &str, target: &str, now: i64) -> Result<(), u64> {
+        let window = now.div_euclid(3600);
         let key = (
             provider.to_ascii_lowercase(),
             mimi_core::uri::canonical(target),
@@ -98,10 +123,10 @@ impl PeerKeyMaterialCap {
         counts.retain(|_, (at, _)| *at == window);
         let spent = counts.entry(key).or_insert((window, 0));
         if spent.1 >= KEY_MATERIAL_PER_TARGET_PER_HOUR {
-            return false;
+            return Err(window_left(now, 3600));
         }
         spent.1 += 1;
-        true
+        Ok(())
     }
 }
 

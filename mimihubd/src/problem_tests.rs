@@ -23,6 +23,29 @@ async fn a_problem_is_answered_with_its_status_media_type_and_body() {
     assert_eq!(body["detail"], NO_LOCAL_MEMBER.detail);
 }
 
+/// A problem answered with a wait carries it as `Retry-After`, delta-seconds, beside its usual status and body.
+#[tokio::test]
+async fn a_problem_with_a_wait_carries_retry_after() {
+    let response = KEY_MATERIAL_RATE_LIMITED.response_retry_after(2_800);
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        response.headers().get(header::RETRY_AFTER).unwrap(),
+        "2800",
+        "PLANT-RETRY-AFTER: no Retry-After"
+    );
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        PROBLEM_JSON
+    );
+    for problem in [&KEY_MATERIAL_RATE_LIMITED, &CLIENT_RATE_LIMITED] {
+        assert!(
+            problem.detail.contains("Retry-After") && problem.detail.contains("UTC"),
+            "PLANT-RATE-DETAIL: {} does not name its window and Retry-After",
+            problem.anchor
+        );
+    }
+}
+
 #[test]
 fn every_problem_anchor_is_on_the_problems_page() {
     let page = include_str!("../../docs/problems.md");

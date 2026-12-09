@@ -237,11 +237,11 @@ async fn key_material_wire(
     // claimed, and a last-resort one, when reused (DIVERGENCES DIV-23), is the same one each time. The provider is the
     // domain the peer proved; the requester is only a name it chose, so it is not counted.
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-    if !lock(&p)
+    if let Err(wait) = lock(&p)
         .key_material_cap
         .admit(&domain, &req.target_user.0, now)
     {
-        return crate::problem::KEY_MATERIAL_RATE_LIMITED.response();
+        return crate::problem::KEY_MATERIAL_RATE_LIMITED.response_retry_after(wait);
     }
     match key_material_answer(&p, target_user, &req, body.to_vec()).await {
         Ok(bytes) => (StatusCode::OK, bytes).into_response(),

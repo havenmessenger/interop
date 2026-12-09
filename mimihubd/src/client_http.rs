@@ -43,9 +43,10 @@ pub struct UserCap {
 }
 
 impl UserCap {
-    /// Count one request for `user` at `now` (seconds); false when the user is over the cap this minute.
-    pub fn admit(&self, user: &str, now: i64) -> bool {
-        let minute = now / 60;
+    /// Count one request for `user` at `now` (seconds); `Err` with the seconds until the UTC minute ends when the user
+    /// is over the cap this minute.
+    pub fn admit(&self, user: &str, now: i64) -> Result<(), u64> {
+        let minute = now.div_euclid(60);
         let mut counts = self
             .counts
             .lock()
@@ -53,7 +54,11 @@ impl UserCap {
         counts.retain(|_, (at, _)| *at == minute);
         let entry = counts.entry(user.to_string()).or_insert((minute, 0));
         entry.1 = entry.1.saturating_add(1);
-        entry.1 <= REQUESTS_PER_USER_PER_MINUTE
+        if entry.1 <= REQUESTS_PER_USER_PER_MINUTE {
+            Ok(())
+        } else {
+            Err(crate::client_lane_relay::window_left(now, 60))
+        }
     }
 }
 
@@ -178,8 +183,8 @@ async fn gate(State(state): State<LaneState>, request: Request, next: Next) -> R
             return crate::problem::CLIENT_NOT_AUTHENTICATED.response();
         }
     };
-    if !state.cap.admit(&user.user, now_seconds()) {
-        return crate::problem::CLIENT_RATE_LIMITED.response();
+    if let Err(wait) = state.cap.admit(&user.user, now_seconds()) {
+        return crate::problem::CLIENT_RATE_LIMITED.response_retry_after(wait);
     }
     parts.extensions.insert(user);
     next.run(Request::from_parts(parts, Body::from(body))).await
@@ -735,11 +740,11 @@ async fn key_material(
         Err(KeyMaterialRefusal::NotTheUser) => return crate::problem::NOT_PERMITTED.response(),
         Err(KeyMaterialRefusal::NoRoom) => return crate::problem::MALFORMED_REQUEST.response(),
     }
-    if !state
+    if let Err(wait) = state
         .key_material
         .admit(&user.user, &decoded.target_user.0, now_seconds())
     {
-        return crate::problem::CLIENT_RATE_LIMITED.response();
+        return crate::problem::CLIENT_RATE_LIMITED.response_retry_after(wait);
     }
     let room = decoded.room_id.0.clone();
     let target = decoded.target_user.0.clone();

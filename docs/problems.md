@@ -81,8 +81,10 @@ retry, with a fresh signature.
 | `title` | Too many client lane requests for this user |
 | `status` | 429 |
 
-The client lane takes a bounded number of requests per user per minute, a backstop to the client-facing service's own
-limits. Retry after a minute.
+The client lane takes a bounded number of requests per user in each UTC minute, a backstop to the client-facing
+service's own limits, and of `keyMaterial` requests per user for one target user in each UTC hour (5), since a
+target's KeyPackages are spent by being claimed. The answer carries `Retry-After`: the seconds until the window that
+refused ends, the end of the minute or of the hour (the later, when both refused). Retry after that.
 
 ## delivery-mode
 
@@ -156,7 +158,8 @@ the same target user's KeyPackages the most times the hub takes in an hour (5, a
 The requesting provider is the domain the peer's proof authenticated. The requester a request names is not counted:
 it is only a name the peer chose, and counting it would let one peer spend the budget of another provider's users. A target's KeyPackages are spent by
 being claimed, and a reused last-resort one (DIVERGENCES DIV-23) is the same each time, so the hub bounds how often
-they can be claimed. Retry after an hour.
+they can be claimed. The window is the UTC clock hour, and the answer carries `Retry-After`: the seconds until the next
+hour starts. Retry after that.
 
 ## not-authenticated
 

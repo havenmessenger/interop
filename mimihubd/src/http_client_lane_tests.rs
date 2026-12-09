@@ -464,16 +464,56 @@ async fn an_unsigned_or_foreign_request_is_refused() {
     );
 }
 
-/// The per-user cap counts each user on their own and starts again each minute.
+/// A lane user past the per-minute cap is answered 429 `client-rate-limited` with `Retry-After`, the seconds left in the
+/// minute. The loop stops at the first 429, so a minute that turns over mid-loop only makes it longer. Revert check:
+/// answer the 429 without the header, and the client has only the detail text to go on.
+#[tokio::test]
+async fn a_lane_user_past_the_cap_is_told_when_to_retry() {
+    let lane = lane("rate-retry-after");
+    let mut refused = None;
+    for _ in 0..2 * REQUESTS_PER_USER_PER_MINUTE + 2 {
+        let response = lane
+            .router
+            .clone()
+            .oneshot(signed(&lane.key, "consentReceived", BOB, "{}"))
+            .await
+            .expect("answer");
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            refused = Some(response);
+            break;
+        }
+    }
+    let refused = refused.expect("the cap never refused");
+    let wait = refused
+        .headers()
+        .get(axum::http::header::RETRY_AFTER)
+        .map(|value| value.to_str().unwrap().parse::<u64>().unwrap());
+    assert!(
+        matches!(wait, Some(1..=60)),
+        "PLANT-LANE-RETRY-AFTER: the lane's 429 does not say when the minute ends: {wait:?}"
+    );
+}
+
+/// The per-user cap counts each user on their own and starts again each UTC minute; a refusal says how many seconds
+/// are left in the minute. Revert check: answer a whole minute, and a refusal at :05 says 60, not 55.
 #[test]
 fn the_per_user_cap_is_per_user_and_per_minute() {
     let cap = UserCap::default();
     for _ in 0..REQUESTS_PER_USER_PER_MINUTE {
-        assert!(cap.admit(BOB, 600));
+        assert!(cap.admit(BOB, 600).is_ok());
     }
-    assert!(!cap.admit(BOB, 600), "PLANT-LANE-CAP: past the cap");
-    assert!(cap.admit(ALICE, 600), "another user is counted apart");
-    assert!(cap.admit(BOB, 660), "a new minute starts again");
+    assert!(cap.admit(BOB, 600).is_err(), "PLANT-LANE-CAP: past the cap");
+    assert_eq!(
+        cap.admit(BOB, 605),
+        Err(55),
+        "PLANT-LANE-CAP-WAIT: not the seconds left in the minute"
+    );
+    assert_eq!(cap.admit(BOB, 659), Err(1));
+    assert!(
+        cap.admit(ALICE, 600).is_ok(),
+        "another user is counted apart"
+    );
+    assert!(cap.admit(BOB, 660).is_ok(), "a new minute starts again");
 }
 
 /// With reuse on, Bob publishes a one-time KeyPackage and a last-resort one: the one-time one is handed out first, then

@@ -171,21 +171,22 @@ pub const CLIENT_NOT_AUTHENTICATED: ProblemType = ProblemType {
     detail: "The request carries no lane signature this hub accepts, or acts for no user of this provider.",
 };
 
-/// A client-lane caller sent more requests for one user than the lane takes in a minute.
+/// A client-lane caller sent more requests for one user than the lane takes in a UTC minute, or more keyMaterial
+/// requests for one target than it takes in a UTC hour. Answered with `Retry-After`.
 pub const CLIENT_RATE_LIMITED: ProblemType = ProblemType {
     anchor: "client-rate-limited",
     title: "Too many client lane requests for this user",
     status: StatusCode::TOO_MANY_REQUESTS,
-    detail:
-        "The lane takes a bounded number of requests per user per minute. Retry after a minute.",
+    detail: "The lane takes a bounded number of requests per user in each UTC minute, and of keyMaterial requests per user for one target in each UTC hour. Retry after the number of seconds in Retry-After.",
 };
 
-/// A requesting provider, or a requester, asked for one target's KeyPackages more often than the hub takes in an hour.
+/// A requesting provider asked for one target's KeyPackages more often than the hub takes in a UTC hour. Answered with
+/// `Retry-After`.
 pub const KEY_MATERIAL_RATE_LIMITED: ProblemType = ProblemType {
     anchor: "key-material-rate-limited",
     title: "Too many keyMaterial requests for this target",
     status: StatusCode::TOO_MANY_REQUESTS,
-    detail: "The hub takes a bounded number of keyMaterial requests from one requesting provider for one target user in an hour. Retry after an hour.",
+    detail: "The hub takes a bounded number of keyMaterial requests from one requesting provider for one target user in each UTC hour. Retry after the number of seconds in Retry-After, at the start of the next hour.",
 };
 
 /// A client-lane call for the other delivery mode: a per-user inbox call to a hub that delivers through the provider
@@ -342,6 +343,16 @@ impl ProblemType {
             .headers_mut()
             .insert(header::CONTENT_TYPE, HeaderValue::from_static(PROBLEM_JSON));
         response.extensions_mut().insert(ProblemAnchor(self.anchor));
+        response
+    }
+
+    /// [`Self::response`], with `Retry-After` set to `seconds` (delta-seconds, RFC 9110 §10.2.3): when the refused
+    /// request may be made again.
+    pub fn response_retry_after(&self, seconds: u64) -> Response {
+        let mut response = self.response();
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
         response
     }
 }
