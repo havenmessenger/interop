@@ -432,7 +432,7 @@ requester it names is not counted) may make at most 5 `keyMaterial` requests an 
 | POST | `/mimi/v1/keyMaterial/ingest` | Gate + optionally publish a KeyPackage, for a user of the provider the peer's proof names (403 otherwise; never for a user of this provider, whose operator publishes on its own listener). |
 | POST | `/mimi/v1/notify?room=` | Idempotent fanout receipt; the peer must be the hub of `room` (403 otherwise). |
 | POST | `/mimi/v1/welcome/ingest` | Gate a Welcome; with `?recipient=`, relay it for a user of the peer's own provider (403 for a user of this provider). |
-| GET | `/mimi/v1/welcome?user=` | Deliver-once pull of a Welcome queued for a user of the peer's own provider (403 for a user of this provider). The answer is the Welcome's bytes; with `Accept: application/json` it is `{"bytes", "room", "ratchet_tree_option"}`, base64, as from the operator's `operator/welcome`. |
+| GET | `/mimi/v1/welcome?user=` | Deliver-once pull of a Welcome queued for a user of the peer's own provider (403 for a user of this provider). The answer is the Welcome's bytes; with `Accept: application/json` it is `{"bytes", "room", "ratchet_tree_option"}`, base64, as from the operator's `operator/welcome`. The JSON form is this hub's own extension, not a protocol-07 shape. |
 | POST | `/mimi/v1/submitMessage?recipient=` | Deposit an opaque application message for a user of the peer's own provider (403 for a user of this provider, whose queue only this hub's fan-out and operator fill). |
 | GET | `/mimi/v1/message?user=` | Deliver-once pull of a message queued for a user of the peer's own provider (403 for a user of this provider). |
 | POST | `/mimi/v1/identifierQuery` | Opt-in-only identifier lookup. |

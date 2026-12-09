@@ -668,3 +668,162 @@ fn a_did_webvh_member_adds_its_own_device_with_its_raised_head_through_update() 
     );
     assert_eq!(room.members(), 2);
 }
+
+/// Bob, a did_webvh member, moves his log on (a new entry: here it adds a key for a device not yet in the room) and
+/// commits it alone: his new credential in his update path and the record raised to its head, no client added or
+/// removed and no participant-list change (§Updating a Credential). It is held to the group rules like any other Commit:
+/// the record raised without the credential that names it is refused by them (Record matches). A Commit with no change at all is still
+/// refused. Revert check: take only Commits that change a list or a client, and the log move is refused as carrying no
+/// change.
+#[test]
+fn a_did_webvh_members_log_move_alone_is_taken() {
+    let mut room = own_device_room();
+    let raised = room.raised.clone();
+    let moved = room.bob2.credential.credential.clone();
+    let (bytes, _, _) = commit(
+        &mut room.bobs,
+        &room.bob1,
+        Change {
+            record: Some(raised),
+            credential: Some(moved),
+            ..Change::default()
+        },
+    );
+    let taken = room.apply(&bytes);
+    assert!(taken.is_ok(), "PLANT-DIDWEBVH-LOG-MOVE: {taken:?}");
+    assert_eq!(room.members(), 2);
+
+    let mut room = own_device_room();
+    let raised = room.raised.clone();
+    let (bytes, _, _) = commit(
+        &mut room.bobs,
+        &room.bob1,
+        Change {
+            record: Some(raised),
+            ..Change::default()
+        },
+    );
+    let refused = room.apply(&bytes);
+    assert!(
+        matches!(&refused, Err(UpdateRefusal::Invalid(why)) if why.contains("§Rules")),
+        "PLANT-DIDWEBVH-LOG-MOVE-RULES: a record raised past its member's credential was taken: {refused:?}"
+    );
+
+    let mut room = own_device_room();
+    let (bytes, _, _) = commit(&mut room.alices, &room.alice, Change::default());
+    let refused = room.apply(&bytes);
+    assert!(
+        matches!(&refused, Err(UpdateRefusal::Invalid(why)) if why.contains("carries no participant-list")),
+        "PLANT-NO-CHANGE-REFUSED: a Commit with no change was taken: {refused:?}"
+    );
+}
+
+/// Seed a fresh hub listing Alice and Bob with `group_info` and `tree`, and apply `commit` to it through `update`.
+fn apply_on_fresh_hub(
+    group_info: &[u8],
+    tree: &[u8],
+    seeded: bool,
+    commit: &[u8],
+) -> Result<(), UpdateRefusal> {
+    let p = hub_listing(&[ALICE, BOB]);
+    if seeded {
+        seed(&p, group_info, tree);
+    }
+    p.apply_commit_bundle(
+        ROOM,
+        commit,
+        None,
+        Some(&PeerIdentity::signed("example.com")),
+        2,
+    )
+}
+
+/// Bob joined with a Basic credential; his Commit puts a did_webvh credential in his update path and raises the record
+/// to its head. That is a type change, not a log move: the update path's leaf is held to the same successor rule as a
+/// held Update (`list_leaves.rs`), and the Commit is refused. Revert check: leave the update path's leaf out of the
+/// renewed leaves, and the type change rides in as a log move.
+#[test]
+fn a_type_change_in_the_update_path_is_not_a_log_move() {
+    let alice = Member::did_webvh(ALICE, "alice");
+    let bob = Member::basic_listing_did_webvh(BOB);
+    let mut alices = group(&alice, GROUP);
+    let (_commit, group_info, tree, welcome) = commit_welcoming(
+        &mut alices,
+        &alice,
+        Change {
+            adds: vec![&bob],
+            record: Some(record([head_of(&alice)])),
+            ..Change::default()
+        },
+    );
+    let mut bobs = join(&bob, welcome.unwrap(), &tree);
+    let key: mls_didwebvh::PublicKey = bob.credential.signature_key.as_slice().try_into().unwrap();
+    let bob_log = log("bob", 0x0b, &[key], &[BOB]);
+    let raised = record([
+        head_of(&alice),
+        mls_didwebvh::DidWebvhHead::from_log(bob_log.verified()),
+    ]);
+    let (bytes, _, _) = commit(
+        &mut bobs,
+        &bob,
+        Change {
+            record: Some(raised),
+            credential: Some(mls_credential(&bob_log.credential().unwrap())),
+            ..Change::default()
+        },
+    );
+    let refused = apply_on_fresh_hub(&group_info, &tree, true, &bytes);
+    assert!(
+        matches!(&refused, Err(UpdateRefusal::Invalid(why)) if *why == crate::list_leaves::CLIENT_CHANGES_USER),
+        "PLANT-DIDWEBVH-LOG-MOVE-TYPE: a credential type change rode in as a log move: {refused:?}"
+    );
+}
+
+/// A log move with another proposal beside it is refused: here an AppDataUpdate for a component this hub has no rule for
+/// (a GroupContextExtensions proposal cannot be built beside an AppDataUpdate at all; openmls refuses the order, and the
+/// hub's decoder refuses it as a proposal type it does not read). So nothing but the record rides along. Revert check:
+/// take any AppDataUpdate as the record, and the other component's change is taken unchecked.
+#[test]
+fn a_log_move_with_another_proposal_beside_it_is_refused() {
+    let mut room = own_device_room();
+    let raised = room.raised.clone();
+    let moved = room.bob2.credential.credential.clone();
+    let (bytes, _, _) = commit(
+        &mut room.bobs,
+        &room.bob1,
+        Change {
+            record: Some(raised),
+            credential: Some(moved),
+            updates: vec![(0xF0F1, b"rider".to_vec(), b"rider".to_vec())],
+            ..Change::default()
+        },
+    );
+    let refused = room.apply(&bytes);
+    assert!(
+        matches!(&refused, Err(UpdateRefusal::Invalid(why)) if why.contains("not one this hub can read")),
+        "PLANT-DIDWEBVH-LOG-MOVE-RIDER: a proposal rode along with a log move: {refused:?}"
+    );
+}
+
+/// A room whose tree this hub does not keep takes no log move: it cannot hold the record to the group rules. Revert
+/// check: take the log move without a tree, and it is taken unchecked.
+#[test]
+fn an_untracked_room_takes_no_log_move() {
+    let mut room = own_device_room();
+    let raised = room.raised.clone();
+    let moved = room.bob2.credential.credential.clone();
+    let (bytes, _, _) = commit(
+        &mut room.bobs,
+        &room.bob1,
+        Change {
+            record: Some(raised),
+            credential: Some(moved),
+            ..Change::default()
+        },
+    );
+    let refused = apply_on_fresh_hub(&[], &[], false, &bytes);
+    assert!(
+        matches!(&refused, Err(UpdateRefusal::Policy(why)) if why.contains("does not keep")),
+        "PLANT-DIDWEBVH-LOG-MOVE-UNTRACKED: {refused:?}"
+    );
+}

@@ -6,6 +6,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: a room whose tree the hub keeps takes a did_webvh member's log move: a Commit whose one change is the
+  `did_webvh_heads` record, beside the committer's own update path or held Updates, with no client added or removed
+  and no list, policy or metadata change. It is held to the group rules (`check_commit`) and the successor rule on
+  every renewed leaf, as any Commit is; before, it was refused as carrying no change.
 - mimihubd: every 429 carries `Retry-After`, the seconds until the window that refused ends: the provider path's
   `key-material-rate-limited` (the UTC hour) and the client lane's `client-rate-limited` (the UTC minute, or the UTC
   hour for keyMaterial requests for one target). The two problems' detail now says which window and points at

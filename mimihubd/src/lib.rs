@@ -1663,18 +1663,29 @@ impl Provider {
         // list before this (`list_leaves.rs`: a further client of one's own by canAddOwnClient, one's own client removed
         // by canRemoveOwnClient, another's by canKick, room-policy-04 §8.1.1-§8.1.2). A room whose tree this hub does not
         // keep cannot name the committer of such a Commit, and refuses it.
+        //
+        // In a room whose tree this hub keeps, it is also taken when its one change is the did_webvh_heads record, beside
+        // the committer's own update path or Updates this hub held: a did_webvh member's log move (§Updating a
+        // Credential), its new credential in a leaf of its own and the record raised to the new head. By here the Commit
+        // was staged on the tree, every renewed leaf (the update path's included) is a successor of the one it replaces
+        // (`list_leaves.rs`), and the group rules decided the record (`didwebvh_rules::check_commit`); the decoder took
+        // no proposal but these, and any other unread component was refused above.
         if commit.updates.is_empty() {
             let only_held_updates = carries_held_update
                 && commit.adds.is_empty()
                 && commit.removes.is_empty()
                 && commit.unread_app_data.is_empty();
+            let only_record = tracked
+                && commit.adds.is_empty()
+                && commit.removes.is_empty()
+                && !commit.unread_app_data.is_empty();
             // Beside its clients, such a Commit may carry the did_webvh_heads record, the only unread component this hub
             // takes (checked above, and held to the group rules on the room's tree): a did_webvh member's Add raises
             // the record to the head that authorizes the device it adds.
             let only_clients = !commit.adds.is_empty() || !commit.removes.is_empty();
             return match joiner {
                 Some(_) => Ok(()),
-                None if only_held_updates => Ok(()),
+                None if only_held_updates || only_record => Ok(()),
                 None if only_clients && tracked => Ok(()),
                 None if only_clients => Err(UpdateRefusal::Invalid(
                     "no-change-untracked: a Commit that adds or removes clients and changes no list, in a room whose \
