@@ -78,6 +78,88 @@ impl Lab {
             "proposals": [STANDARD.encode(remove), STANDARD.encode(change)]}))
     }
 
+    /// `by` removes `user` from the room in one Commit: a Remove of each of the user's leaves (the Basic leaves naming
+    /// it, or the `leaves` the request lists) and a participant-list change removing the user.
+    pub(crate) fn remove(&mut self, request: &Value) -> Result<Value, String> {
+        let by = text(request, "by")?;
+        let user = text(request, "user")?;
+        let member = self.members.get_mut(&by).ok_or("no such member")?;
+        let group = member.group.as_mut().ok_or("not in the group")?;
+        let listed = listed_in(group)?;
+        let index = listed
+            .iter()
+            .position(|(listed_user, _)| *listed_user == user)
+            .ok_or("the user is not in the room's participant list")?;
+        let leaves: Vec<LeafNodeIndex> = match request["leaves"].as_array() {
+            Some(given) => given
+                .iter()
+                .map(|v| {
+                    v.as_u64()
+                        .map(|n| LeafNodeIndex::new(n as u32))
+                        .ok_or("leaves")
+                })
+                .collect::<Result<_, _>>()?,
+            None => group
+                .members()
+                .filter(|m| {
+                    BasicCredential::try_from(m.credential.clone())
+                        .map(|basic| basic.identity() == user.as_bytes())
+                        .unwrap_or(false)
+                })
+                .map(|m| m.index)
+                .collect(),
+        };
+        if leaves.is_empty() {
+            return Err("no leaf of the user found (pass leaves)".into());
+        }
+        let mut after = listed.clone();
+        after.remove(index);
+        let list_after = crate::list(&after)?;
+        let update = encode_participant_list_update(&ParticipantListUpdate {
+            removed_indices: vec![u32::try_from(index).map_err(wire)?],
+            ..ParticipantListUpdate::default()
+        })
+        .map_err(wire)?;
+        let mut stage = group
+            .commit_builder()
+            .propose_removals(leaves.clone())
+            .add_proposals(vec![Proposal::AppDataUpdate(Box::new(
+                AppDataUpdateProposal::update(PARTICIPANT_LIST_COMPONENT, update),
+            ))])
+            .load_psks(member.provider.storage())
+            .map_err(wire)?;
+        let mut updater = stage.app_data_dictionary_updater();
+        updater.set(openmls::component::ComponentData::from_parts(
+            PARTICIPANT_LIST_COMPONENT,
+            list_after.into(),
+        ));
+        stage.with_app_data_dictionary_updates(updater.changes());
+        let (commit, welcome, _) = stage
+            .build(
+                member.provider.rand(),
+                member.provider.crypto(),
+                &member.signer,
+                |_| true,
+            )
+            .map_err(wire)?
+            .stage_commit(&member.provider)
+            .map_err(wire)?
+            .into_contents();
+        group.merge_pending_commit(&member.provider).map_err(wire)?;
+        let bundle = commit_bundle(
+            group,
+            &member.provider,
+            &member.signer,
+            &commit,
+            welcome.as_ref(),
+        )?;
+        let epoch = group.epoch().as_u64();
+        member.pending = Some(Pending::Commit);
+        Ok(json!({"ok": true, "bytes": STANDARD.encode(bundle),
+            "commit": STANDARD.encode(commit.tls_serialize_detached().map_err(wire)?), "epoch": epoch,
+            "removed_leaves": leaves.iter().map(|l| l.u32()).collect::<Vec<_>>()}))
+    }
+
     /// `by` commits every proposal it has read for the epoch, by reference, as the hub requires of the room's next
     /// Commit. Its AppDataUpdates are resolved as the hub resolves them.
     pub(crate) fn commit_held(&mut self, request: &Value) -> Result<Value, String> {
@@ -162,31 +244,8 @@ impl Lab {
         if member.group.is_some() {
             return Err("the member is already in the group".into());
         }
-        let (hub_key, encrypted) = verify_group_info_response(&response)
-            .map_err(|e| format!("the GroupInfoResponse does not verify: {e:?}"))?;
-        let key = member
-            .group_info_key
-            .as_ref()
-            .ok_or("no GroupInfoRequest of this member's to answer (group_info_request first)")?;
-        let mut info = Vec::new();
-        VLBytes::new(GROUP_INFO_ENCRYPT_LABEL.as_bytes().to_vec())
-            .tls_serialize(&mut info)
-            .map_err(wire)?;
-        VLBytes::new(room.as_bytes().to_vec())
-            .tls_serialize(&mut info)
-            .map_err(wire)?;
-        let opened = member
-            .provider
-            .crypto()
-            .hpke_open(
-                SUITE.hpke_config(),
-                &encrypted,
-                key.private.as_ref(),
-                &info,
-                &[],
-            )
-            .map_err(|_| "the answer does not open with this member's GroupInfoRequest key")?;
-        let (group_info, tree, held) = read_answer(&opened)?;
+        let (hub_key, opened) = open_answer(member, &room, &response)?;
+        let (group_info, tree, _tree_bytes, held) = read_answer(&opened)?;
 
         let mut proposals = Vec::new();
         if let Some(role) = role {
@@ -258,13 +317,82 @@ impl Lab {
             "commit": STANDARD.encode(commit.tls_serialize_detached().map_err(wire)?), "epoch": epoch,
             "hub_key": STANDARD.encode(hub_key)}))
     }
+
+    /// `user` opens the hub's GroupInfoResponse for `room` and reports what it holds, without joining or committing:
+    /// the GroupInfo, the ratchet tree as the hub sent it, the held proposals, and, when `user` is already in a group,
+    /// whether that tree is byte-identical to the member's own.
+    pub(crate) fn group_info_open(&mut self, request: &Value) -> Result<Value, String> {
+        let user = text(request, "user")?;
+        let room = text(request, "room")?;
+        let response = STANDARD.decode(text(request, "response")?).map_err(wire)?;
+        let member = self.member(&user)?;
+        let (hub_key, opened) = open_answer(member, &room, &response)?;
+        let (group_info, _tree, tree_bytes, held) = read_answer(&opened)?;
+        let group_info_bytes = group_info.tls_serialize_detached().map_err(wire)?;
+        let own_tree = match member.group.as_ref() {
+            Some(group) => Some(
+                group
+                    .export_ratchet_tree()
+                    .tls_serialize_detached()
+                    .map_err(wire)?,
+            ),
+            None => None,
+        };
+        Ok(json!({"ok": true, "hub_key": STANDARD.encode(hub_key),
+            "group_info": STANDARD.encode(group_info_bytes), "tree": STANDARD.encode(&tree_bytes),
+            "held": held.len(),
+            "own_tree": own_tree.as_ref().map(|t| STANDARD.encode(t)),
+            "matches_own_tree": own_tree.map(|t| t == tree_bytes)}))
+    }
+}
+
+/// Verify a GroupInfoResponse's signature and open its payload with the HPKE key `member`'s last GroupInfoRequest
+/// kept, under the room's encryption context. Returns the hub's signing key and the opened payload.
+fn open_answer(
+    member: &crate::Member,
+    room: &str,
+    response: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let (hub_key, encrypted) = verify_group_info_response(response)
+        .map_err(|e| format!("the GroupInfoResponse does not verify: {e:?}"))?;
+    let key = member
+        .group_info_key
+        .as_ref()
+        .ok_or("no GroupInfoRequest of this member's to answer (group_info_request first)")?;
+    let mut info = Vec::new();
+    VLBytes::new(GROUP_INFO_ENCRYPT_LABEL.as_bytes().to_vec())
+        .tls_serialize(&mut info)
+        .map_err(wire)?;
+    VLBytes::new(room.as_bytes().to_vec())
+        .tls_serialize(&mut info)
+        .map_err(wire)?;
+    let opened = member
+        .provider
+        .crypto()
+        .hpke_open(
+            SUITE.hpke_config(),
+            &encrypted,
+            key.private.as_ref(),
+            &info,
+            &[],
+        )
+        .map_err(|_| "the answer does not open with this member's GroupInfoRequest key")?;
+    Ok((hub_key, opened))
 }
 
 /// The groupInfo answer's payload (`GroupInfoRatchetTreeTBE`): the GroupInfo, the full `RatchetTreeOption`, and the
 /// proposals the hub holds for the epoch, each an MLSMessage followed by the time the hub accepted it.
 fn read_answer(
     opened: &[u8],
-) -> Result<(VerifiableGroupInfo, RatchetTreeIn, Vec<PublicMessageIn>), String> {
+) -> Result<
+    (
+        VerifiableGroupInfo,
+        RatchetTreeIn,
+        Vec<u8>,
+        Vec<PublicMessageIn>,
+    ),
+    String,
+> {
     let mut rest = opened;
     let group_info = VerifiableGroupInfo::tls_deserialize(&mut rest)
         .map_err(|e| format!("the answer's GroupInfo: {e:?}"))?;
@@ -275,8 +403,10 @@ fn read_answer(
         ));
     }
     rest = after;
+    let before_tree = rest;
     let tree = RatchetTreeIn::tls_deserialize(&mut rest)
         .map_err(|e| format!("the answer's ratchet tree: {e:?}"))?;
+    let tree_bytes = before_tree[..before_tree.len() - rest.len()].to_vec();
     let pending = VLBytes::tls_deserialize(&mut rest)
         .map_err(|e| format!("the answer's held proposals: {e:?}"))?;
     if !rest.is_empty() {
@@ -294,7 +424,7 @@ fn read_answer(
             _ => return Err("a held proposal is not a PublicMessage".into()),
         }
     }
-    Ok((group_info, tree, held))
+    Ok((group_info, tree, tree_bytes, held))
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 //! cargo run --example seed_fixtures -- keymaterial-request <file> <requesting-user-uri> <target-user-uri>
 //! cargo run --example seed_fixtures -- keymaterial-answer <file>
 //! cargo run --example seed_fixtures -- identifier-request <file> <handle>
-//! cargo run --example seed_fixtures -- consent <file> <request|cancel> <requester-uri> <target-uri> [<room-uri>]
+//! cargo run --example seed_fixtures -- consent <file> <request|cancel|grant> <requester-uri> <target-uri> [<room-uri>]
 //! cargo run --example seed_fixtures -- abuse-report <file> <reporting-user-uri> <alleged-abuser-uri> <note>
 //! ```
 //!
@@ -246,7 +246,8 @@ fn write_consent(
     let operation = match operation {
         "request" => ConsentOperation::Request,
         "cancel" => ConsentOperation::Cancel,
-        other => return Err(format!("consent takes request or cancel, not {other}").into()),
+        "grant" => ConsentOperation::Grant,
+        other => return Err(format!("consent takes request, cancel or grant, not {other}").into()),
     };
     let entry = ConsentEntry {
         operation,
@@ -312,7 +313,7 @@ fn main() -> Result<(), Failure> {
                   | keymaterial-request <file> <requesting-user-uri> <target-user-uri> \
                   | keymaterial-answer <file> \
                   | identifier-request <file> <handle> \
-                  | consent <file> <request|cancel> <requester-uri> <target-uri> [<room-uri>] \
+                  | consent <file> <request|cancel|grant> <requester-uri> <target-uri> [<room-uri>] \
                   | abuse-report <file> <reporting-user-uri> <alleged-abuser-uri> <note>"
                 .into(),
         ),

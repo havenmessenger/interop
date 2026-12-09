@@ -24,6 +24,8 @@
 //! {"op":"commit_held","by":"<user URI>"}   -> {"ok":true,"bytes":"<UpdateRequest, b64>","commit":"<b64>","epoch":N}
 //! {"op":"group_info_request","user":"<user URI>"}   -> {"ok":true,"bytes":"<GroupInfoRequest, b64>"}
 //! {"op":"external_join","user":"<user URI>","room":"<room URI>","response":"<GroupInfoResponse, b64>","role":N}
+//! {"op":"group_info_open","user":"<user URI>","room":"<room URI>","response":"<GroupInfoResponse, b64>"}
+//!     -> {"ok":true,"group_info":..,"tree":..,"held":N,"hub_key":..,"own_tree":..|null,"matches_own_tree":bool|null}
 //!     -> {"ok":true,"bytes":"<UpdateRequest, b64>","commit":"<b64>","epoch":N,"hub_key":"<b64>"}
 //! ```
 //!
@@ -285,7 +287,7 @@ fn capabilities(lists_did_webvh: bool) -> Capabilities {
     )
 }
 
-fn list(pairs: &[(String, u32)]) -> Result<Vec<u8>, String> {
+pub(crate) fn list(pairs: &[(String, u32)]) -> Result<Vec<u8>, String> {
     encode_participant_list_data(&ParticipantListData {
         participants: pairs
             .iter()
@@ -348,8 +350,10 @@ impl Lab {
                 Some("receive") => self.receive(&request),
                 Some("leave") => self.leave(&request),
                 Some("commit_held") => self.commit_held(&request),
+                Some("remove") => self.remove(&request),
                 Some("group_info_request") => self.group_info_request(&request),
                 Some("external_join") => self.external_join(&request),
+                Some("group_info_open") => self.group_info_open(&request),
                 other => Err(format!("unknown op {other:?}")),
             },
             Err(error) => Err(error.to_string()),
@@ -402,6 +406,13 @@ impl Lab {
             .map(|entry| entry.id())
             .filter(|id| *id != APP_COMPONENTS)
             .collect();
+        // A creator that lists did_webvh names the record too, so the room can take a did_webvh member: an add cannot
+        // change app_components, and a group with did_webvh members must name did_webvh_heads there.
+        let mut held = held;
+        if self.list_did_webvh && !held.contains(&DID_WEBVH.heads_component()) {
+            held.push(DID_WEBVH.heads_component());
+            held.sort_unstable();
+        }
         let _ = dictionary.insert(APP_COMPONENTS, app_components(&held));
         let config = MlsGroupCreateConfig::builder()
             .ciphersuite(SUITE)
@@ -625,9 +636,22 @@ impl Lab {
             .map_err(|e| e.to_string())?;
         let response = mimi_core::protocol_wire::KeyMaterialResponse::decode(&bytes, &[0x0001])
             .map_err(|e| format!("{e:?}"))?;
-        let mimi_core::protocol_wire::KeyMaterialResponse::Success { key_package, .. } = response
-        else {
-            return Err(format!("no KeyPackage: {response:?}"));
+        let key_package = match response {
+            mimi_core::protocol_wire::KeyMaterialResponse::Success { key_package, .. } => {
+                key_package
+            }
+            // A provider may name the client by its own URI, which decodes to `Clients`: take the first
+            // client that answered success with a KeyPackage.
+            mimi_core::protocol_wire::KeyMaterialResponse::Clients { ref clients, .. } => {
+                match clients.iter().find(|c| {
+                    c.status == mimi_core::protocol_wire::KeyMaterialClientCode::Success
+                        && c.key_package.is_some()
+                }) {
+                    Some(client) => client.key_package.clone().unwrap_or_default(),
+                    None => return Err(format!("no KeyPackage: {response:?}")),
+                }
+            }
+            other => return Err(format!("no KeyPackage: {other:?}")),
         };
         let key_package_in = KeyPackageIn::tls_deserialize_exact(key_package.as_slice())
             .map_err(|e| format!("{e:?}"))?;

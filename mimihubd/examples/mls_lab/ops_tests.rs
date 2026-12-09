@@ -16,7 +16,7 @@ use openmls_traits::OpenMlsProvider;
 use serde_json::{json, Value};
 
 use crate::tests::{bytes, ok, refusal, room_of_two, send, ALICE, BOB, CAROL, ROOM};
-use crate::{did_webvh_credential, Lab, Member, DID_WEBVH};
+use crate::{did_webvh_credential, Lab, Member, APP_COMPONENTS, DID_WEBVH};
 
 const DAVE: &str = "mimi://d.example/u/dave";
 
@@ -425,4 +425,141 @@ fn a_did_webvh_leaf_that_does_not_verify_is_refused_where_a_member_meets_it() {
         .epoch()
         .as_u64();
     assert_eq!(epoch, 1, "the refused Commit left Bob where he was");
+}
+
+/// A member opens the hub's groupInfo answer without joining: the op reports the tree the hub sent, finds it
+/// byte-identical to the member's own, and leaves the member's group where it was. A requester outside the group gets
+/// the tree with nothing to compare.
+#[test]
+fn group_info_open_reports_the_tree_and_never_commits() {
+    let mut lab = Lab::new(false);
+    room_of_two(&mut lab);
+    let epoch_before = lab.members[BOB]
+        .group
+        .as_ref()
+        .expect("Bob's group")
+        .epoch()
+        .as_u64();
+    let request = ok(&mut lab, json!({"op": "group_info_request", "user": BOB}));
+    let (answer, hub_key) = hub_answer(&lab, &bytes(&request, "bytes"));
+    let opened = ok(
+        &mut lab,
+        json!({"op": "group_info_open", "user": BOB, "room": ROOM, "response": STANDARD.encode(&answer)}),
+    );
+    assert_eq!(opened["hub_key"], STANDARD.encode(&hub_key));
+    assert_eq!(opened["held"], 0);
+    assert_eq!(
+        opened["matches_own_tree"], true,
+        "PLANT-OPEN-TREE-MISMATCH: the hub's tree differs from the member's own: {opened}"
+    );
+    assert_eq!(opened["tree"], opened["own_tree"]);
+    let bob = &lab.members[BOB];
+    assert_eq!(
+        bob.group
+            .as_ref()
+            .expect("still in the group")
+            .epoch()
+            .as_u64(),
+        epoch_before
+    );
+    assert!(
+        bob.pending.is_none(),
+        "PLANT-OPEN-COMMITS: group_info_open left a pending Commit"
+    );
+
+    let request = ok(&mut lab, json!({"op": "group_info_request", "user": DAVE}));
+    let (answer, _) = hub_answer(&lab, &bytes(&request, "bytes"));
+    let opened = ok(
+        &mut lab,
+        json!({"op": "group_info_open", "user": DAVE, "room": ROOM, "response": STANDARD.encode(&answer)}),
+    );
+    assert_eq!(opened["own_tree"], Value::Null);
+    assert_eq!(opened["matches_own_tree"], Value::Null);
+    assert!(!opened["tree"].as_str().unwrap_or("").is_empty());
+}
+
+#[test]
+fn group_info_open_refuses_an_answer_to_another_request() {
+    let mut lab = Lab::new(false);
+    room_of_two(&mut lab);
+    let carol = ok(&mut lab, json!({"op": "group_info_request", "user": CAROL}));
+    ok(&mut lab, json!({"op": "group_info_request", "user": BOB}));
+    let (answer, _) = hub_answer(&lab, &bytes(&carol, "bytes"));
+    let why = refusal(
+        &mut lab,
+        json!({"op": "group_info_open", "user": BOB, "room": ROOM, "response": STANDARD.encode(answer)}),
+    );
+    assert!(why.contains("does not open"), "{why}");
+}
+
+/// Alice removes Bob in one Commit: a Remove of his leaf and a participant-list change. Bob reads the Commit and is out
+/// of the group; Alice's list after the hub accepts it is hers alone.
+#[test]
+fn a_member_removes_another_in_one_commit() {
+    let mut lab = Lab::new(false);
+    room_of_two(&mut lab);
+    let removed = ok(&mut lab, json!({"op": "remove", "by": ALICE, "user": BOB}));
+    assert_eq!(removed["epoch"], 2);
+    assert_eq!(removed["removed_leaves"], json!([1]));
+    let read = ok(
+        &mut lab,
+        json!({"op": "receive", "user": BOB, "message": bytes(&removed, "commit")}),
+    );
+    assert_eq!(read["kind"], "commit");
+    assert_eq!(
+        read["active"], false,
+        "PLANT-REMOVE-LEAF-KEPT: the removed member is still in the group: {read}"
+    );
+    ok(&mut lab, json!({"op": "accepted", "by": ALICE}));
+    assert_eq!(
+        lab.listed,
+        vec![(ALICE.to_string(), 2)],
+        "PLANT-REMOVE-LIST-KEPT: the removed user is still listed"
+    );
+}
+
+#[test]
+fn remove_refuses_by_name() {
+    let mut lab = Lab::new(false);
+    room_of_two(&mut lab);
+    let why = refusal(
+        &mut lab,
+        json!({"op": "remove", "by": ALICE, "user": CAROL}),
+    );
+    assert!(why.contains("not in the room's participant list"), "{why}");
+    let why = refusal(&mut lab, json!({"op": "remove", "by": DAVE, "user": BOB}));
+    assert!(why.contains("no such member"), "{why}");
+}
+
+/// A room created by a lab that lists `did_webvh` names the `did_webvh_heads` record in its `app_components`, so a
+/// `did_webvh` member can be added to it.
+#[test]
+fn a_room_made_by_a_listing_lab_takes_a_did_webvh_member() {
+    let mut fleet = Lab::listing_did_webvh();
+    alice_alone(&mut fleet);
+    let named = |lab: &Lab| {
+        let group = lab.members[ALICE].group.as_ref().expect("Alice's group");
+        let value = group
+            .extensions()
+            .app_data_dictionary()
+            .and_then(|extension| {
+                extension
+                    .dictionary()
+                    .get(&APP_COMPONENTS)
+                    .map(<[u8]>::to_vec)
+            })
+            .expect("the room's app_components");
+        mimi_core::app_components::decode_component_ids(&value).expect("component ids")
+    };
+    assert!(
+        named(&fleet).contains(&DID_WEBVH.heads_component()),
+        "PLANT-NO-HEADS-COMPONENT: the listing lab's room does not name did_webvh_heads: {:?}",
+        named(&fleet)
+    );
+    let mut other = Lab::new(true);
+    join_from_other_lab(&mut fleet, &mut other).expect("Bob joins");
+
+    let mut plain = Lab::new(false);
+    alice_alone(&mut plain);
+    assert!(!named(&plain).contains(&DID_WEBVH.heads_component()));
 }

@@ -279,3 +279,67 @@ fn a_message_sent_as_mimi_content_is_read_as_its_text() {
     assert_eq!(read["text"], "plain");
     assert!(read["content_type"].is_null());
 }
+
+/// A keyMaterial answer that names the client by its own URI decodes as `Clients`; the lab takes the KeyPackage of the
+/// first client that answered success and adds the joiner from it.
+#[test]
+fn a_key_material_answer_naming_a_client_gives_the_key_package_for_an_add() {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use mimi_core::protocol_wire::{
+        ClientKeyMaterial, IdentifierUri, KeyMaterialClientCode, KeyMaterialResponse,
+        KeyMaterialUserCode,
+    };
+    let mut lab = Lab::new(false);
+    ok(
+        &mut lab,
+        json!({"op": "create", "room": ROOM, "creator": ALICE, "creator_role": 2, "components": []}),
+    );
+    let key_package = STANDARD
+        .decode(bytes(
+            &ok(&mut lab, json!({"op": "key_package", "user": BOB})),
+            "bytes",
+        ))
+        .expect("b64");
+    let client = |status, key_package: Option<Vec<u8>>| ClientKeyMaterial {
+        status,
+        client_uri: IdentifierUri(format!("{BOB}/d/1")),
+        key_package,
+        capabilities: None,
+    };
+    let answer = KeyMaterialResponse::Clients {
+        user_uri: IdentifierUri(BOB.to_string()),
+        user_status: KeyMaterialUserCode::PartialSuccess,
+        clients: vec![
+            client(KeyMaterialClientCode::KeyMaterialExhausted, None),
+            client(KeyMaterialClientCode::Success, Some(key_package)),
+        ],
+    }
+    .encode()
+    .expect("an answer");
+    ok(
+        &mut lab,
+        json!({"op": "km_response", "joiner": BOB, "response": STANDARD.encode(&answer)}),
+    );
+    assert!(
+        lab.fetched.contains_key(BOB),
+        "PLANT-CLIENTS-FORM-IGNORED: the answer's KeyPackage was not kept"
+    );
+    ok(
+        &mut lab,
+        json!({"op": "add", "by": ALICE, "joiner": BOB, "role": 3}),
+    );
+
+    let exhausted = KeyMaterialResponse::Clients {
+        user_uri: IdentifierUri(BOB.to_string()),
+        user_status: KeyMaterialUserCode::PartialSuccess,
+        clients: vec![client(KeyMaterialClientCode::KeyMaterialExhausted, None)],
+    }
+    .encode()
+    .expect("an answer");
+    let why = refusal(
+        &mut lab,
+        json!({"op": "km_response", "joiner": CAROL, "response": STANDARD.encode(&exhausted)}),
+    );
+    assert!(why.contains("no KeyPackage"), "{why}");
+}
