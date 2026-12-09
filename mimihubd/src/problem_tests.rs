@@ -29,8 +29,11 @@ async fn a_problem_with_a_wait_carries_retry_after() {
     let response = KEY_MATERIAL_RATE_LIMITED.response_retry_after(2_800);
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
-        response.headers().get(header::RETRY_AFTER).unwrap(),
-        "2800",
+        response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .map(|value| value.to_str().unwrap()),
+        Some("2800"),
         "PLANT-RETRY-AFTER: no Retry-After"
     );
     assert_eq!(
