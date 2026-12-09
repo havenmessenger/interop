@@ -16,7 +16,7 @@ mechanism and a client calls it.
 | `draft-ietf-mimi-protocol` | -07 |
 | `draft-ietf-mimi-content` | -10 (reads and writes -09 peers, DIV-17) |
 | `draft-ietf-mimi-room-policy` | -04 |
-| `draft-ietf-mls-extensions` | -10 (AppDataUpdate) |
+| `draft-ietf-mls-extensions` | -11 (AppDataUpdate, `app_components`) |
 | `draft-ietf-mls-virtual-clients` | -01 |
 | `draft-atwood-mls-didwebvh-credential` | -00, at the reference implementation's code points (DIV-24) |
 | `draft-atwood-mimi-provider-auth` | -00 (request signatures, DIV-16) |

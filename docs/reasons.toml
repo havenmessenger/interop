@@ -186,7 +186,7 @@ reason = "The first Commit with a full GroupInfo and ratchet tree seeds the room
 [[reason]]
 id = "app-data-component-not-read"
 surfaces_as = "update answer invalidProposal; reported by a client in the room"
-spec = "draft-ietf-mls-extensions-10"
+spec = "draft-ietf-mls-extensions-11"
 section = "4.7"
 quote = "An AppDataUpdate proposal is invalid if its component_id references a component that is not known to the application, or if it specifies the removal of state for a component_id that has no state present."
 divergence = "DIV-15"

@@ -1,7 +1,7 @@
 //! The room's MLS operational policy: the `mls_operational_policy` component (room-policy-04 §7.1, `OperationalParameters`).
 //!
 //! Every field is read and kept. Where -04 leaves a type undefined it is read as MLS defines the name: `WireFormats` as
-//! a `WireFormat` (`uint16`), `ContentType` as MLS's `ContentType` (`uint8`), `ComponentID` as mls-extensions-10 has
+//! a `WireFormat` (`uint16`), `ContentType` as MLS's `ContentType` (`uint8`), `ComponentID` as mls-extensions-11 has
 //! it (`uint16`), `MediaType` as its §6.2.2 struct, and `unit64` as `uint64`. `PendingProposalPolicy`'s `extension`
 //! arm names no enum value, so only `unspecified`, `immediate_commit` and `random_delay` are read. A value is refused
 //! when it does not end where its length says, a count or a length passes a bound, a flag is neither 0 nor 1, a

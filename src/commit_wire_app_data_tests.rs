@@ -1,6 +1,6 @@
 //! A Commit that carries an AppDataUpdate for the participant list is read as the `0xF7A0` participant-list proposal it is
 //! equivalent to. Commits are built here by splicing a new proposals window into a captured openmls Commit, so every length
-//! prefix around the window is exact, and the layouts are mls-extensions-10 §4.7 and protocol-06 §9/§10.3.
+//! prefix around the window is exact, and the layouts are mls-extensions-11 §4.7 and protocol-06 §9/§10.3.
 
 use super::*;
 use crate::participant_list::MIMI_PARTICIPANT_LIST_PROPOSAL_TYPE;

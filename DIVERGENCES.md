@@ -439,23 +439,6 @@ room takes any option, since the hub moves its own tree on. The wire vectors car
 decoder that reads it is not thrown by them. A `Full` `GroupInfoOption` is read raw and
 suite-gated; a `Partial` one is read raw too (DIV-12).
 
-<a id="div-18"></a>
-
-## DIV-18 - the operational policy component: kept, two flags enforced
-
-`mls_operational_policy` (`0x0024`, room-policy-04 §7.1, `OperationalParameters`) is read whole
-(`mimi-core/src/operational_parameters.rs`) and kept per room whose tree the hub keeps: from the GroupContext when the
-room is seeded, and from an AppDataUpdate in a Commit. Where -04 leaves a type undefined it is read as MLS defines the
-name: `WireFormats` as a `WireFormat` (`uint16`), `ContentType` as MLS's (`uint8`), `ComponentID` as mls-extensions-10
-has it (`uint16`), `MediaType` as its §6.2.2 struct, and `unit64` as `uint64`. `PendingProposalPolicy`'s `extension` arm
-names no enum value, so only `unspecified`, `immediate_commit` and `random_delay` are read.
-
-Enforced: `external_commit_allowed` (DIV-1). `external_proposal_allowed` can only narrow what the hub takes, since it
-accepts no external proposal from a peer; it is kept and not otherwise acted on. Every other field is
-kept and not enforced. A change to the component needs the proposer's role to hold `canChangeMlsOperationalPolicies`
-(`0x0600`), which -04 lists as reserved: this hub reads it as the draft's own capability for the change, pending the
-draft's answer, and a room with no roles has no role checks (room-policy PR #52: "A room that has no `roles_list` has no role-based restrictions.").
-
 <a id="div-12"></a>
 
 ## DIV-12 - a `Partial` GroupInfo is rebuilt at the hub, its tree tried at each place in the list
@@ -517,7 +500,7 @@ is read and written back unchanged. The hub still sends `partialSuccess`, until 
 ## DIV-15 - three room-policy components are read; the other ten are refused
 
 `update` reads a participant-list change from either of two carriers: an AppDataUpdate
-(mls-extensions-10 §4.7, proposal type `0x0008` as its §7.2.1 suggests) addressed to
+(mls-extensions-11 §4.7, proposal type `0x0008` as its §7.2.1 suggests) addressed to
 component `0x0022` (`participant_list`, protocol-07 §10.3), or the custom proposal of the
 private type `0xF7A0` (`mimiParticipantList`). Both carry the draft's `ParticipantListUpdate`
 encoding and are applied the same way. `0xF7A0` is a compatibility carrier for clients that do not
@@ -756,6 +739,23 @@ is no new vector to add and every one still reads and writes byte for byte.
 - **Not built.** The three `MsgUri` fields of `MessageDerivedValues` (`senderClientUrl`, `senderUserUrl`, `roomUrl`) have no
   type in this crate, so there is nothing to change for them.
 
+<a id="div-18"></a>
+
+## DIV-18 - the operational policy component: kept, two flags enforced
+
+`mls_operational_policy` (`0x0024`, room-policy-04 §7.1, `OperationalParameters`) is read whole
+(`mimi-core/src/operational_parameters.rs`) and kept per room whose tree the hub keeps: from the GroupContext when the
+room is seeded, and from an AppDataUpdate in a Commit. Where -04 leaves a type undefined it is read as MLS defines the
+name: `WireFormats` as a `WireFormat` (`uint16`), `ContentType` as MLS's (`uint8`), `ComponentID` as mls-extensions-11
+has it (`uint16`), `MediaType` as its §6.2.2 struct, and `unit64` as `uint64`. `PendingProposalPolicy`'s `extension` arm
+names no enum value, so only `unspecified`, `immediate_commit` and `random_delay` are read.
+
+Enforced: `external_commit_allowed` (DIV-1). `external_proposal_allowed` can only narrow what the hub takes, since it
+accepts no external proposal from a peer; it is kept and not otherwise acted on. Every other field is
+kept and not enforced. A change to the component needs the proposer's role to hold `canChangeMlsOperationalPolicies`
+(`0x0600`), which -04 lists as reserved: this hub reads it as the draft's own capability for the change, pending the
+draft's answer, and a room with no roles has no role checks (room-policy PR #52: "A room that has no `roles_list` has no role-based restrictions.").
+
 <a id="div-19"></a>
 
 ## DIV-19 - the client lane is a local extension
@@ -837,7 +837,7 @@ deployment's choice of RFC 9420 §16.8's MAY over it.
 What reuse rests on. RFC 9420 §16.8: "KeyPackages are intended to be used only once", and "An application MAY allow
 for reuse of a 'last resort' KeyPackage in order to prevent denial-of-service attacks. Since a KeyPackage is needed to
 add a client to a new group, an attacker could prevent a client from being added to new groups by exhausting all
-available KeyPackages." draft-ietf-mls-extensions-10 §6.4 gives the marker RFC 9420 lacks, the
+available KeyPackages." draft-ietf-mls-extensions-11 §6.4 gives the marker RFC 9420 lacks, the
 `last_resort_key_package` component, "to specifically mark KeyPackages as KeyPackages of last resort that MAY be used
 more than once in scenarios where all other KeyPackages have already been used". The hub reuses only a KeyPackage its
 client marked so: it reads the mark when the KeyPackage is published (openmls `KeyPackage::last_resort`, which
@@ -850,7 +850,7 @@ What the hub does with a last-resort KeyPackage, either way:
 
 - **Served last.** A claim takes the oldest unexpired one-time KeyPackage that meets it, and the last-resort one only
   when none does. It answers `success` with it, like any other; a requester that wants to know reads the mark in the
-  KeyPackage itself, as extensions-10 §6.4 has a client processing the Add do.
+  KeyPackage itself, as extensions-11 §6.4 has a client processing the Add do.
 - **One per user.** Publishing a new last-resort KeyPackage replaces the old one. A user's one-time and last-resort
   KeyPackages share the per-user cap of 64; the cap evicts the oldest one-time KeyPackages and never the last-resort
   one. An expired last-resort KeyPackage is not served.
@@ -1019,3 +1019,6 @@ createRoom answers an `app_components` naming the components a lane room starts 
 example names every component its rooms hold. The hub itself checks neither rule: a room whose GroupContext names
 fewer, or none, is taken and tracked as before, and a member whose leaf lists fewer is added. The rules are the
 clients' to keep, as the draft has them; the hub carries what they send.
+
+-11 §4.7 also has a GroupContextExtensions proposal leave the `app_data_dictionary` as it is. The hub refuses every
+Commit that carries a GroupContextExtensions proposal (DIV-10), so the dictionary changes here by AppDataUpdate alone.

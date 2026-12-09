@@ -278,7 +278,7 @@ fn length_prefix(len: usize) -> Vec<u8> {
     whole[..whole.len() - len].to_vec()
 }
 
-/// The Commit with its one custom proposal rewritten as an AppDataUpdate (mls-extensions-10 §4.7: type 0x0008, a two-byte
+/// The Commit with its one custom proposal rewritten as an AppDataUpdate (mls-extensions-11 §4.7: type 0x0008, a two-byte
 /// component id, the operation, `update<V>`), with the proposals window's length prefix adjusted to match.
 pub(super) fn as_app_data_update(commit: &[u8], payload: &[u8], component: u16) -> Vec<u8> {
     let entry = [vec![0x01, 0xF7, 0xA0], vl(payload)].concat();
