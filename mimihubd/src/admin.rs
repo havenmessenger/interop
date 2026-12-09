@@ -167,8 +167,10 @@ async fn take_message(
 /// does not list (`operator-consent-not-a-test-user`, logged); 400 for a request, a cancel, or an entry that does not
 /// validate.
 ///
-/// `updateConsent` on the peer listener is not this: it carries a decision from the target's provider to the
-/// requester's, and records only for a requester of this provider.
+/// A grant for a requester of another provider (and a revoke, with `consent_revoke_notifies`) is queued in the outbox as
+/// an `updateConsent` to the requester's provider, as a lane decision is. `updateConsent` on the peer listener is the
+/// other direction: it carries a decision from the target's provider to the requester's, and records only for a
+/// requester of this provider.
 async fn decide_for_local_user(
     State(p): State<SharedProvider>,
     Json(entry): Json<mimi_core::consent::ConsentEntry>,
@@ -197,6 +199,24 @@ async fn decide_for_local_user(
                 "[mimihubd] operator consent: recorded {:?} by test user {} for {}",
                 entry.operation, entry.target_uri, entry.requester_uri
             );
+            // The requester's provider learns of the decision as it would from the lane: an updateConsent, through the
+            // outbox. The decision stands whether or not it is queued.
+            match g.update_consent_message(&entry) {
+                Ok(Some(message)) => match g.queue_consent_message(&message) {
+                    Ok(()) => eprintln!(
+                        "[mimihubd] operator consent: updateConsent queued for {}",
+                        message.domain
+                    ),
+                    Err(error) => eprintln!(
+                        "[mimihubd] operator consent: updateConsent for {} not queued: {error}",
+                        message.domain
+                    ),
+                },
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("[mimihubd] operator consent: no updateConsent built: {error}");
+                }
+            }
             axum::http::StatusCode::NO_CONTENT.into_response()
         }
         Err(_) => axum::http::StatusCode::BAD_REQUEST.into_response(),

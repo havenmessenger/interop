@@ -164,19 +164,51 @@ impl Provider {
             )));
         }
         self.record_consent_decision(&entry, now_unix)?;
-        let send = !self.is_local_user(&entry.requester_uri)
-            && (grant || self.policy.consent_revoke_notifies);
-        if !send {
-            return Ok(Ok(None));
+        Ok(Ok(self.update_consent_message(&entry)?))
+    }
+
+    /// The `updateConsent` that tells the requester's provider of a user's decision `entry`, when there is one to send:
+    /// a grant for a requester of another provider, and a revoke too when the policy's `consent_revoke_notifies` says
+    /// so (§8: "a consent revocation/rejection is typically not communicated"). The lane and the operator route both
+    /// build it here.
+    pub(crate) fn update_consent_message(
+        &self,
+        entry: &ConsentEntry,
+    ) -> anyhow::Result<Option<ConsentMessage>> {
+        let grant = match entry.operation {
+            ConsentOperation::Grant => true,
+            ConsentOperation::Revoke => false,
+            _ => return Ok(None),
+        };
+        if self.is_local_user(&entry.requester_uri)
+            || !(grant || self.policy.consent_revoke_notifies)
+        {
+            return Ok(None);
         }
         let domain = domain_of(&entry.requester_uri)
             .ok_or_else(|| anyhow::anyhow!("a checked user URI names no provider"))?;
-        Ok(Ok(Some(ConsentMessage {
+        Ok(Some(ConsentMessage {
             domain,
             endpoint: "updateConsent",
             variable: "requesterDomain",
-            body: encode_consent_entry(&entry)?,
-        })))
+            body: encode_consent_entry(entry)?,
+        }))
+    }
+
+    /// Queue `message` in the outbox for its provider, so the outbox delivers it with retry, and wake the worker.
+    pub(crate) fn queue_consent_message(&self, message: &ConsentMessage) -> anyhow::Result<()> {
+        self.store.enqueue_consent(
+            message.endpoint,
+            message.variable,
+            &message.domain,
+            &message.domain,
+            &message.body,
+            crate::outbox::now_ms(),
+        )?;
+        if let Some(wake) = &self.outbox_waker {
+            wake.notify_one();
+        }
+        Ok(())
     }
 
     /// The lane user `user` asks `target` for consent to fetch their KeyPackages, optionally for one room, or cancels

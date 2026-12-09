@@ -29,6 +29,9 @@ fn refused(refusal: LaneConsentRefusal) -> Response {
 
 /// Send `message` to its provider as this provider; true when it took it. A peer's consent routes answer `202
 /// Accepted` whatever they did with it (protocol-07 §5.7 says nothing back), so any 2xx is taken, and anything else not.
+/// One attempt is made here, so the answer can say whether the provider took it. What a retry can fix (no connection,
+/// a 5xx, a 408, a 429) is then queued in the outbox, which retries it. What a retry cannot fix is final and only
+/// logged: a 4xx refusal, or a directory that lists no such endpoint (the provider does not take this kind of message).
 async fn send(state: &LaneState, message: ConsentMessage) -> bool {
     let Some(access) = state.peer_access() else {
         eprintln!(
@@ -37,32 +40,56 @@ async fn send(state: &LaneState, message: ConsentMessage) -> bool {
         );
         return false;
     };
-    match crate::client_lane_relay::post_to_peer(
+    if let Ok(directory) = access
+        .directories
+        .get(&access.client, &message.domain)
+        .await
+    {
+        if let Err(crate::peer_directory::DirectoryError::NoEndpoint(_)) = directory.endpoint(
+            message.endpoint,
+            message.variable,
+            &message.domain,
+            &message.domain,
+        ) {
+            eprintln!(
+                "[mimihubd] client lane consent: {} lists no {} endpoint; not sent, not queued",
+                message.domain, message.endpoint
+            );
+            return false;
+        }
+    }
+    let retry = match crate::client_lane_relay::post_to_peer(
         &access,
         &message.domain,
         message.endpoint,
         message.variable,
         &message.domain,
-        message.body,
+        message.body.clone(),
     )
     .await
     {
-        Ok((200..=299, _)) => true,
-        Ok((status, _)) => {
+        Ok((200..=299, _)) => return true,
+        Ok((status, _)) if crate::outbox::refused_for_good(status) => {
             eprintln!(
-                "[mimihubd] client lane consent: {} answered {status} to {}",
+                "[mimihubd] client lane consent: {} refused {} with {status}; not queued",
                 message.domain, message.endpoint
             );
-            false
+            return false;
         }
-        Err(why) => {
-            eprintln!(
-                "[mimihubd] client lane consent: {} was not reached for {} ({why})",
-                message.domain, message.endpoint
-            );
-            false
-        }
+        Ok((status, _)) => format!("answered {status}"),
+        Err(why) => format!("not reached: {why}"),
+    };
+    eprintln!(
+        "[mimihubd] client lane consent: {} {retry} for {}; queued for retry",
+        message.domain, message.endpoint
+    );
+    if let Err(error) = crate::http::lock(&state.provider).queue_consent_message(&message) {
+        eprintln!(
+            "[mimihubd] client lane consent: {} for {} not queued: {error}",
+            message.endpoint, message.domain
+        );
     }
+    false
 }
 
 /// `consent`: the user grants or revokes a requester's access to their KeyPackages.

@@ -470,6 +470,10 @@ impl SqliteStore {
         // binary that does not read it still serves the Welcome alone. Rows queued before it have none.
         add_column(&tx, "welcomes", "ratchet_tree_option", "BLOB")?;
         add_column(&tx, "events", "ratchet_tree_option", "BLOB")?;
+        // outbox gained `endpoint` and `variable`, so a row can be a consent decision as well as a fan-out. Rows queued
+        // before them are fan-out, posted to `notify` with `roomId`.
+        add_column(&tx, "outbox", "endpoint", "TEXT NOT NULL DEFAULT 'notify'")?;
+        add_column(&tx, "outbox", "variable", "TEXT NOT NULL DEFAULT 'roomId'")?;
         tx.commit()?;
         let report = crate::store_canonical::canonicalize_stored_uris(&conn)?;
         if report.rewritten > 0 || !report.left.is_empty() {

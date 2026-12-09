@@ -1,4 +1,7 @@
-//! The outbox: `/notify` bodies for other providers not delivered yet, one FIFO queue per (room, destination domain).
+//! The outbox: bodies for other providers not delivered yet, one FIFO queue per (value, destination domain). Most rows
+//! are a room's `/notify` fan-out, queued per (room, domain); a consent decision for a user of this hub is queued as an
+//! `updateConsent` or `requestConsent` to the other user's provider, keyed by that provider's domain. Each row names the
+//! directory endpoint it goes to and the template variable its value fills.
 //!
 //! Rows keep the order they were enqueued in, and only the head of a queue is ever attempted, so a provider receives a
 //! room's fan-out in the order the hub accepted it. A row's body is fixed when it is enqueued: a retry sends the same
@@ -19,7 +22,9 @@ CREATE TABLE IF NOT EXISTS outbox (
     enqueued_at_ms  INTEGER NOT NULL,
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_attempt_ms INTEGER NOT NULL,
-    last_outcome    TEXT
+    last_outcome    TEXT,
+    endpoint        TEXT NOT NULL DEFAULT 'notify',
+    variable        TEXT NOT NULL DEFAULT 'roomId'
 );
 CREATE INDEX IF NOT EXISTS outbox_queue ON outbox (room_uri, domain, id);
 ";
@@ -28,11 +33,17 @@ CREATE INDEX IF NOT EXISTS outbox_queue ON outbox (room_uri, domain, id);
 #[derive(Clone, PartialEq, Eq)]
 pub struct OutboxRow {
     pub id: i64,
+    /// The value the endpoint's template variable is filled with: the room URI for a fan-out, the provider's domain for
+    /// a consent decision.
     pub room_uri: String,
     pub domain: String,
     pub body: Vec<u8>,
     pub attempts: u32,
     pub next_attempt_ms: u64,
+    /// The directory endpoint the row is posted to: `notify`, `updateConsent` or `requestConsent`.
+    pub endpoint: String,
+    /// The endpoint template's variable that `room_uri` fills: `roomId`, `requesterDomain` or `targetDomain`.
+    pub variable: String,
 }
 
 /// The body is left out: it is MLS ciphertext and handshake data, and does not belong in a log.
@@ -40,6 +51,7 @@ impl std::fmt::Debug for OutboxRow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OutboxRow")
             .field("id", &self.id)
+            .field("endpoint", &self.endpoint)
             .field("room_uri", &self.room_uri)
             .field("domain", &self.domain)
             .field("body_len", &self.body.len())
@@ -87,6 +99,26 @@ impl SqliteStore {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Append a consent message to the queue for (`value`, `domain`), due now: `body` posted to `domain`'s `endpoint`
+    /// with its `variable` filled with `value`. Returns its id.
+    pub fn enqueue_consent(
+        &self,
+        endpoint: &str,
+        variable: &str,
+        value: &str,
+        domain: &str,
+        body: &[u8],
+        now_ms: u64,
+    ) -> anyhow::Result<i64> {
+        let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+        self.conn.execute(
+            "INSERT INTO outbox (room_uri, domain, body, enqueued_at_ms, next_attempt_ms, endpoint, variable) \
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
+            params![value, domain, body, to_i64(now_ms), endpoint, variable],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
     /// The head of every queue whose head is due at `now_ms`, oldest first, leaving out the queues in `busy`.
     pub fn due_outbox_heads(
         &self,
@@ -94,7 +126,7 @@ impl SqliteStore {
         busy: &[(String, String)],
     ) -> anyhow::Result<Vec<OutboxRow>> {
         let mut statement = self.conn.prepare(
-            "SELECT id, room_uri, domain, body, attempts, next_attempt_ms FROM outbox \
+            "SELECT id, room_uri, domain, body, attempts, next_attempt_ms, endpoint, variable FROM outbox \
              WHERE id IN (SELECT MIN(id) FROM outbox GROUP BY room_uri, domain) AND next_attempt_ms <= ?1 \
              ORDER BY id",
         )?;
@@ -107,6 +139,8 @@ impl SqliteStore {
                     body: row.get(3)?,
                     attempts: u32::try_from(row.get::<_, i64>(4)?).unwrap_or(u32::MAX),
                     next_attempt_ms: to_u64(row.get(5)?),
+                    endpoint: row.get(6)?,
+                    variable: row.get(7)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;

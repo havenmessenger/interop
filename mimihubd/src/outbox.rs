@@ -42,6 +42,8 @@ pub enum Attempt {
     Delivered,
     /// Refused for good with this status.
     Refused(u16),
+    /// The destination's directory lists no such endpoint: it does not take this kind of message, so it is dropped.
+    NoEndpoint(String),
     Failed {
         why: String,
         retry_after_ms: Option<u64>,
@@ -125,18 +127,26 @@ impl OutboxWorker {
         attempt
     }
 
-    /// One attempt at `row`: find the provider's `notify` endpoint and post the row's body to it.
+    /// One attempt at `row`: find the endpoint the row names in the provider's directory and post the row's body to it.
     pub async fn attempt(&self, row: &OutboxRow) -> Attempt {
         let failed = |why: String| Attempt::Failed {
             why,
             retry_after_ms: None,
         };
+        let Some(endpoint) = known_endpoint(&row.endpoint) else {
+            return Attempt::NoEndpoint(row.endpoint.clone());
+        };
         let directory = match self.directories.get(&self.client, &row.domain).await {
             Ok(directory) => directory,
             Err(error) => return failed(error.to_string()),
         };
-        let url = match directory.endpoint("notify", "roomId", &row.room_uri, &row.domain) {
+        let url = match directory.endpoint(endpoint, &row.variable, &row.room_uri, &row.domain) {
             Ok(url) => url,
+            // A directory that lists no such endpoint is the provider's choice not to take this kind of message, and
+            // retrying will not change it.
+            Err(crate::peer_directory::DirectoryError::NoEndpoint(_)) => {
+                return Attempt::NoEndpoint(row.endpoint.clone());
+            }
             Err(error) => {
                 self.directories.forget(&row.domain);
                 return failed(error.to_string());
@@ -149,14 +159,14 @@ impl OutboxWorker {
             .await;
         self.client.telemetry().record_peer_request(
             &row.domain,
-            "notify",
+            endpoint,
             Some(row.attempts.saturating_add(1)),
             started,
             &result,
             |response| response.status,
         );
         match result {
-            Ok(response) if response.status == 201 => Attempt::Delivered,
+            Ok(response) if delivered(endpoint, response.status) => Attempt::Delivered,
             Ok(response) if refused_for_good(response.status) => Attempt::Refused(response.status),
             Ok(response) => {
                 self.directories.forget(&row.domain);
@@ -181,7 +191,8 @@ impl OutboxWorker {
         let result = match attempt {
             Attempt::Delivered => {
                 eprintln!(
-                    "[mimihubd] outbox: delivered a fan-out for {} to {} (attempt {})",
+                    "[mimihubd] outbox: delivered {} for {} to {} (attempt {})",
+                    what(row),
                     row.room_uri,
                     row.domain,
                     row.attempts.saturating_add(1)
@@ -190,8 +201,19 @@ impl OutboxWorker {
             }
             Attempt::Refused(status) => {
                 eprintln!(
-                    "[mimihubd] outbox: {} refused a fan-out for {} with {status}; dropped",
-                    row.domain, row.room_uri
+                    "[mimihubd] outbox: {} refused {} for {} with {status}; dropped",
+                    row.domain,
+                    what(row),
+                    row.room_uri
+                );
+                provider.store.remove_outbox_row(row.id)
+            }
+            Attempt::NoEndpoint(endpoint) => {
+                eprintln!(
+                    "[mimihubd] outbox: {} lists no {endpoint} endpoint, so {} for {} is dropped",
+                    row.domain,
+                    what(row),
+                    row.room_uri
                 );
                 provider.store.remove_outbox_row(row.id)
             }
@@ -201,7 +223,8 @@ impl OutboxWorker {
             } => {
                 let delay = retry_delay_ms(row.attempts, *retry_after_ms);
                 eprintln!(
-                    "[mimihubd] outbox: a fan-out for {} to {} failed ({why}); attempt {}, next in {} s",
+                    "[mimihubd] outbox: {} for {} to {} failed ({why}); attempt {}, next in {} s",
+                    what(row),
                     row.room_uri,
                     row.domain,
                     row.attempts.saturating_add(1),
@@ -227,6 +250,33 @@ impl OutboxWorker {
         self.in_flight
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The directory endpoints an outbox row may name, as the `'static` names the directory and telemetry take.
+fn known_endpoint(endpoint: &str) -> Option<&'static str> {
+    match endpoint {
+        "notify" => Some("notify"),
+        "updateConsent" => Some("updateConsent"),
+        "requestConsent" => Some("requestConsent"),
+        _ => None,
+    }
+}
+
+/// Whether `status` delivers a row posted to `endpoint`: `201` for a `notify` (protocol-07 §5.5), any `2xx` for the
+/// consent endpoints, which answer `202` whatever they did with it (§5.7).
+pub(crate) fn delivered(endpoint: &str, status: u16) -> bool {
+    match endpoint {
+        "notify" => status == 201,
+        _ => (200..300).contains(&status),
+    }
+}
+
+/// How a row reads in a log line: "a fan-out", "an updateConsent", "a requestConsent".
+fn what(row: &OutboxRow) -> String {
+    match row.endpoint.as_str() {
+        "notify" => "a fan-out".to_owned(),
+        other => format!("an {other}").replace("an request", "a request"),
     }
 }
 
