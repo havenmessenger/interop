@@ -29,7 +29,10 @@ mod external;
 mod follow;
 #[path = "store_outbox.rs"]
 mod outbox;
-pub use outbox::{OutboxQueue, OutboxRow};
+pub use outbox::{OutboxKind, OutboxQueue, OutboxRow};
+#[path = "store_consent_outbox.rs"]
+mod consent_outbox;
+pub use consent_outbox::ConsentQueue;
 #[path = "store_events.rs"]
 mod events;
 pub use events::{ConsentChange, EventAck, EventCursor, EventKind, EventRow};
@@ -439,6 +442,7 @@ impl SqliteStore {
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch(SCHEMA)?;
         tx.execute_batch(outbox::SCHEMA)?;
+        tx.execute_batch(consent_outbox::SCHEMA)?;
         tx.execute_batch(follow::SCHEMA)?;
         tx.execute_batch(external::SCHEMA)?;
         tx.execute_batch(events::SCHEMA)?;
@@ -470,10 +474,6 @@ impl SqliteStore {
         // binary that does not read it still serves the Welcome alone. Rows queued before it have none.
         add_column(&tx, "welcomes", "ratchet_tree_option", "BLOB")?;
         add_column(&tx, "events", "ratchet_tree_option", "BLOB")?;
-        // outbox gained `endpoint` and `variable`, so a row can be a consent decision as well as a fan-out. Rows queued
-        // before them are fan-out, posted to `notify` with `roomId`.
-        add_column(&tx, "outbox", "endpoint", "TEXT NOT NULL DEFAULT 'notify'")?;
-        add_column(&tx, "outbox", "variable", "TEXT NOT NULL DEFAULT 'roomId'")?;
         tx.commit()?;
         let report = crate::store_canonical::canonicalize_stored_uris(&conn)?;
         if report.rewritten > 0 || !report.left.is_empty() {

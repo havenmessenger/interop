@@ -1,8 +1,12 @@
-//! Delivers the outbox (`store_outbox.rs`) to other providers' `/notify` (protocol-07 §5.5).
+//! Delivers the outbox (`store_outbox.rs`) to other providers' `/notify` (protocol-07 §5.5), and the consent outbox
+//! (`store_consent_outbox.rs`) to their `updateConsent` and `requestConsent` (§5.7), in one loop.
 //!
-//! Each (room, domain) pair is a FIFO queue, and only its head is attempted. What an attempt's answer does to the row:
+//! Each (room, domain) pair of the outbox is a FIFO queue, as is each domain of the consent outbox, and only a queue's
+//! head is attempted. What an attempt's answer does to the row:
 //!
-//! - `201`: delivered, removed.
+//! - `201` to a `notify`, any `2xx` to a consent route (which answers `202` whatever it did): delivered, removed.
+//! - A directory that lists no such endpoint: the provider does not take this kind of message, so the row is removed
+//!   and logged.
 //! - A `4xx` other than `408` and `429`: refused for good, removed and logged, so one message a peer will not take does
 //!   not hold back every later one of the room.
 //! - Anything else (another status, a network or TLS error, a directory that cannot be fetched or read, a request the
@@ -23,7 +27,7 @@ use tokio::sync::Notify;
 use crate::http::SharedProvider;
 use crate::outbound::PeerClient;
 use crate::peer_directory::Directories;
-use crate::store::OutboxRow;
+use crate::store::{OutboxKind, OutboxRow};
 
 /// The wait after a first failed attempt; each further failure doubles it.
 pub const BASE_BACKOFF_MS: u64 = 1_000;
@@ -56,7 +60,23 @@ pub struct OutboxWorker {
     client: Arc<PeerClient>,
     directories: Arc<Directories>,
     wake: Arc<Notify>,
-    in_flight: Mutex<HashSet<(String, String)>>,
+    in_flight: Mutex<HashSet<Queue>>,
+}
+
+/// A queue with an attempt in flight: a room's fan-out to a domain, or a domain's consent messages.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Queue {
+    Fanout(String, String),
+    Consent(String),
+}
+
+impl Queue {
+    fn of(row: &OutboxRow) -> Self {
+        match row.kind {
+            OutboxKind::Fanout => Self::Fanout(row.room_uri.clone(), row.domain.clone()),
+            OutboxKind::Consent { .. } => Self::Consent(row.domain.clone()),
+        }
+    }
 }
 
 impl OutboxWorker {
@@ -97,11 +117,11 @@ impl OutboxWorker {
 
     /// Start an attempt on the due head of every queue not already in flight, up to [`MAX_IN_FLIGHT`].
     fn start_due(self: &Arc<Self>, now_ms: u64) {
-        let busy: Vec<(String, String)> = self.in_flight().iter().cloned().collect();
+        let busy: Vec<Queue> = self.in_flight().iter().cloned().collect();
         if busy.len() >= MAX_IN_FLIGHT {
             return;
         }
-        let heads = match self.lock().store.due_outbox_heads(now_ms, &busy) {
+        let heads = match self.due_heads(now_ms, &busy) {
             Ok(heads) => heads,
             Err(error) => {
                 eprintln!("[mimihubd] outbox: cannot read the queue: {error}");
@@ -109,7 +129,7 @@ impl OutboxWorker {
             }
         };
         for row in heads.into_iter().take(MAX_IN_FLIGHT - busy.len()) {
-            let queue = (row.room_uri.clone(), row.domain.clone());
+            let queue = Queue::of(&row);
             self.in_flight().insert(queue.clone());
             let worker = self.clone();
             tokio::spawn(async move {
@@ -118,6 +138,28 @@ impl OutboxWorker {
                 worker.wake.notify_one();
             });
         }
+    }
+
+    /// The due heads of both tables not in `busy`: the outbox's, then the consent outbox's.
+    fn due_heads(&self, now_ms: u64, busy: &[Queue]) -> anyhow::Result<Vec<OutboxRow>> {
+        let fanout: Vec<(String, String)> = busy
+            .iter()
+            .filter_map(|queue| match queue {
+                Queue::Fanout(room, domain) => Some((room.clone(), domain.clone())),
+                Queue::Consent(_) => None,
+            })
+            .collect();
+        let consent: Vec<String> = busy
+            .iter()
+            .filter_map(|queue| match queue {
+                Queue::Consent(domain) => Some(domain.clone()),
+                Queue::Fanout(..) => None,
+            })
+            .collect();
+        let provider = self.lock();
+        let mut heads = provider.store.due_outbox_heads(now_ms, &fanout)?;
+        heads.extend(provider.store.due_consent_heads(now_ms, &consent)?);
+        Ok(heads)
     }
 
     /// One attempt at `row`, and its outcome written to the store.
@@ -133,19 +175,19 @@ impl OutboxWorker {
             why,
             retry_after_ms: None,
         };
-        let Some(endpoint) = known_endpoint(&row.endpoint) else {
-            return Attempt::NoEndpoint(row.endpoint.clone());
+        let Some(endpoint) = known_endpoint(row.endpoint()) else {
+            return Attempt::NoEndpoint(row.endpoint().to_owned());
         };
         let directory = match self.directories.get(&self.client, &row.domain).await {
             Ok(directory) => directory,
             Err(error) => return failed(error.to_string()),
         };
-        let url = match directory.endpoint(endpoint, &row.variable, &row.room_uri, &row.domain) {
+        let url = match directory.endpoint(endpoint, row.variable(), &row.room_uri, &row.domain) {
             Ok(url) => url,
             // A directory that lists no such endpoint is the provider's choice not to take this kind of message, and
             // retrying will not change it.
             Err(crate::peer_directory::DirectoryError::NoEndpoint(_)) => {
-                return Attempt::NoEndpoint(row.endpoint.clone());
+                return Attempt::NoEndpoint(row.endpoint().to_owned());
             }
             Err(error) => {
                 self.directories.forget(&row.domain);
@@ -197,7 +239,7 @@ impl OutboxWorker {
                     row.domain,
                     row.attempts.saturating_add(1)
                 );
-                provider.store.remove_outbox_row(row.id)
+                remove(&provider.store, row)
             }
             Attempt::Refused(status) => {
                 eprintln!(
@@ -206,7 +248,7 @@ impl OutboxWorker {
                     what(row),
                     row.room_uri
                 );
-                provider.store.remove_outbox_row(row.id)
+                remove(&provider.store, row)
             }
             Attempt::NoEndpoint(endpoint) => {
                 eprintln!(
@@ -215,7 +257,7 @@ impl OutboxWorker {
                     what(row),
                     row.room_uri
                 );
-                provider.store.remove_outbox_row(row.id)
+                remove(&provider.store, row)
             }
             Attempt::Failed {
                 why,
@@ -230,9 +272,7 @@ impl OutboxWorker {
                     row.attempts.saturating_add(1),
                     delay / 1000
                 );
-                provider
-                    .store
-                    .record_outbox_attempt(row.id, now_ms.saturating_add(delay), why)
+                record_attempt(&provider.store, row, now_ms.saturating_add(delay), why)
             }
         };
         if let Err(error) = result {
@@ -246,7 +286,7 @@ impl OutboxWorker {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn in_flight(&self) -> std::sync::MutexGuard<'_, HashSet<(String, String)>> {
+    fn in_flight(&self) -> std::sync::MutexGuard<'_, HashSet<Queue>> {
         self.in_flight
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -274,9 +314,33 @@ pub(crate) fn delivered(endpoint: &str, status: u16) -> bool {
 
 /// How a row reads in a log line: "a fan-out", "an updateConsent", "a requestConsent".
 fn what(row: &OutboxRow) -> String {
-    match row.endpoint.as_str() {
+    match row.endpoint() {
         "notify" => "a fan-out".to_owned(),
-        other => format!("an {other}").replace("an request", "a request"),
+        "updateConsent" => "an updateConsent".to_owned(),
+        other => format!("a {other}"),
+    }
+}
+
+/// Remove `row` from the table it is in.
+fn remove(store: &crate::store::SqliteStore, row: &OutboxRow) -> anyhow::Result<()> {
+    match row.kind {
+        OutboxKind::Fanout => store.remove_outbox_row(row.id),
+        OutboxKind::Consent { .. } => store.remove_consent_outbox_row(row.id),
+    }
+}
+
+/// Count a failed attempt on `row`, in the table it is in.
+fn record_attempt(
+    store: &crate::store::SqliteStore,
+    row: &OutboxRow,
+    next_attempt_ms: u64,
+    outcome: &str,
+) -> anyhow::Result<()> {
+    match row.kind {
+        OutboxKind::Fanout => store.record_outbox_attempt(row.id, next_attempt_ms, outcome),
+        OutboxKind::Consent { .. } => {
+            store.record_consent_outbox_attempt(row.id, next_attempt_ms, outcome)
+        }
     }
 }
 

@@ -11,6 +11,8 @@
 //!   POST /mimi/v1/untrackRoom?room=                 (drop a room's ratchet tree; its next full bundle seeds it again)
 //!   GET  /mimi/v1/outbox                            (each queue of fan-out waiting for another provider)
 //!   POST /mimi/v1/dropOutbox?room=&domain=          (drop one such queue, every row of it)
+//!   GET  /mimi/v1/consentOutbox                     (each queue of consent messages waiting for another provider)
+//!   POST /mimi/v1/dropConsentOutbox?domain=         (drop one such queue, every row of it)
 //!   POST /mimi/v1/operator/keyMaterial?user=        (publish a KeyPackage for a user of this provider)
 //!   GET  /mimi/v1/operator/welcome?user=            (take one Welcome queued for a user of this provider)
 //!   GET  /mimi/v1/operator/message?user=            (take one message queued for a user of this provider)
@@ -46,6 +48,8 @@ pub fn build_admin_router(provider: SharedProvider) -> Router {
         .route("/mimi/v1/untrackRoom", post(untrack_room))
         .route("/mimi/v1/outbox", get(outbox))
         .route("/mimi/v1/dropOutbox", post(drop_outbox))
+        .route("/mimi/v1/consentOutbox", get(consent_outbox))
+        .route("/mimi/v1/dropConsentOutbox", post(drop_consent_outbox))
         .route(
             "/mimi/v1/operator/keyMaterial",
             post(publish_for_local_user),
@@ -91,6 +95,36 @@ async fn drop_outbox(
             eprintln!(
                 "[mimihubd] outbox: the operator dropped {dropped} row(s) for {} to {}",
                 query.room, query.domain
+            );
+            Json(serde_json::json!({ "dropped": dropped })).into_response()
+        }
+        Err(_) => crate::problem::INTERNAL_ERROR.response(),
+    }
+}
+
+/// Every consent outbox queue: domain, depth, oldest row, and its head's endpoint, attempts and last outcome.
+async fn consent_outbox(State(provider): State<SharedProvider>) -> Response {
+    match lock(&provider).store.consent_outbox_queues() {
+        Ok(queues) => Json(queues).into_response(),
+        Err(_) => crate::problem::INTERNAL_ERROR.response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct DropConsentOutboxQuery {
+    domain: String,
+}
+
+/// Drop one domain's consent queue; answers how many rows it held.
+async fn drop_consent_outbox(
+    State(provider): State<SharedProvider>,
+    Query(query): Query<DropConsentOutboxQuery>,
+) -> Response {
+    match lock(&provider).store.drop_consent_queue(&query.domain) {
+        Ok(dropped) => {
+            eprintln!(
+                "[mimihubd] consent outbox: the operator dropped {dropped} row(s) to {}",
+                query.domain
             );
             Json(serde_json::json!({ "dropped": dropped })).into_response()
         }

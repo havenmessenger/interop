@@ -68,13 +68,18 @@ async fn grant(l: &Lane) -> serde_json::Value {
     answer["notified"].clone()
 }
 
+/// The consent outbox's due heads; the fan-out outbox must stay empty.
 fn queued(l: &Lane) -> Vec<OutboxRow> {
-    l.provider
-        .lock()
-        .unwrap()
-        .store
-        .due_outbox_heads(u64::MAX, &[])
-        .unwrap()
+    let provider = l.provider.lock().unwrap();
+    assert!(
+        provider
+            .store
+            .due_outbox_heads(u64::MAX, &[])
+            .unwrap()
+            .is_empty(),
+        "a consent message reached the fan-out outbox"
+    );
+    provider.store.due_consent_heads(u64::MAX, &[]).unwrap()
 }
 
 fn posts(seen: &Mutex<Vec<Seen>>) -> Vec<Seen> {
@@ -106,8 +111,8 @@ async fn a_grant_the_peer_could_not_take_is_queued_for_retry() {
         );
         assert_eq!(
             (
-                rows[0].endpoint.as_str(),
-                rows[0].variable.as_str(),
+                rows[0].endpoint(),
+                rows[0].variable(),
                 rows[0].room_uri.as_str(),
                 rows[0].domain.as_str()
             ),

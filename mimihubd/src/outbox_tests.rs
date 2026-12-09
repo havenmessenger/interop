@@ -91,15 +91,12 @@ fn notified_bodies(seen: &Mutex<Vec<Seen>>) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The first due head: the outbox's, then the consent outbox's, as the worker takes them.
 fn head(provider: &SharedProvider) -> Option<OutboxRow> {
-    provider
-        .lock()
-        .unwrap()
-        .store
-        .due_outbox_heads(u64::MAX, &[])
-        .unwrap()
-        .into_iter()
-        .next()
+    let provider = provider.lock().unwrap();
+    let mut heads = provider.store.due_outbox_heads(u64::MAX, &[]).unwrap();
+    heads.extend(provider.store.due_consent_heads(u64::MAX, &[]).unwrap());
+    heads.into_iter().next()
 }
 
 /// The running worker delivers a room's queue in order, to the directory's `notify` with the room in the path, and a

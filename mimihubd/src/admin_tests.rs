@@ -361,13 +361,18 @@ async fn operator_decides(shared: &SharedProvider, operation: u8, requester: &st
     .await
 }
 
+/// The consent outbox's due heads; the fan-out outbox must stay empty.
 fn queued(shared: &SharedProvider) -> Vec<crate::store::OutboxRow> {
-    shared
-        .lock()
-        .unwrap()
-        .store
-        .due_outbox_heads(u64::MAX, &[])
-        .unwrap()
+    let provider = shared.lock().unwrap();
+    assert!(
+        provider
+            .store
+            .due_outbox_heads(u64::MAX, &[])
+            .unwrap()
+            .is_empty(),
+        "a consent message reached the fan-out outbox"
+    );
+    provider.store.due_consent_heads(u64::MAX, &[]).unwrap()
 }
 
 /// A grant the operator records for a test user, for a requester of another provider, is queued in the outbox as an
@@ -386,8 +391,8 @@ async fn the_operators_grant_is_queued_for_the_requesters_provider() {
     );
     assert_eq!(
         (
-            rows[0].endpoint.as_str(),
-            rows[0].variable.as_str(),
+            rows[0].endpoint(),
+            rows[0].variable(),
             rows[0].room_uri.as_str(),
             rows[0].domain.as_str()
         ),
@@ -440,4 +445,54 @@ async fn the_operator_queues_no_local_decision_and_a_revoke_only_on_the_setting(
         entry.operation,
         mimi_core::consent::ConsentOperation::Revoke
     );
+}
+
+/// The operator sees a queued updateConsent in the consent outbox listing and drops its domain's queue; the peer
+/// listener has neither route. Revert check: mount them on the peer router, and a peer lists the hub's consent queues.
+#[tokio::test]
+async fn the_operator_sees_and_drops_a_consent_queue_and_a_peer_cannot() {
+    let shared = hub_with_test_user();
+    assert_eq!(operator_grant(&shared, ALICE).await, StatusCode::NO_CONTENT);
+    let listing = build_admin_router(shared.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/mimi/v1/consentOutbox")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(listing.status(), StatusCode::OK);
+    let body = http_body_util::BodyExt::collect(listing.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let queues: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(queues[0]["domain"], "mimid.example", "{queues}");
+    assert_eq!(queues[0]["head_endpoint"], "updateConsent", "{queues}");
+
+    for (method, uri) in [
+        (Method::GET, "/mimi/v1/consentOutbox"),
+        (
+            Method::POST,
+            "/mimi/v1/dropConsentOutbox?domain=mimid.example",
+        ),
+    ] {
+        assert_eq!(
+            send(build_router(shared.clone()), method, uri, None).await,
+            StatusCode::NOT_FOUND,
+            "PLANT-ADMIN-CONSENT-OUTBOX: {uri} reached through the peer router"
+        );
+    }
+    assert_eq!(
+        send(
+            build_admin_router(shared.clone()),
+            Method::POST,
+            "/mimi/v1/dropConsentOutbox?domain=mimid.example",
+            None
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert!(queued(&shared).is_empty(), "the queue was not dropped");
 }
