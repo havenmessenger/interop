@@ -7,12 +7,9 @@ endpoint `unsupported` block (`mimihubd/src/lib.rs`); this file explains the rea
 This file lists only what is not built yet, and the points where the drafts are open and this hub
 takes a reading the working group may settle otherwise. What a deployment chooses (which
 ciphersuites it accepts, who `identifierQuery` finds) is a setting, described in
-`mimihubd/README.md`, not a divergence. DIV-1, DIV-3 and DIV-4 are parts not built yet. DIV-5
-through DIV-15 are gaps in what v1 attempts: endpoints or fields the code accepts
-and processes without yet enforcing everything the draft requires, or behaviour that differs
-from the draft on a point where the draft is silent or the pinned MLS library falls short. A
-strict implementation of the affected endpoints will not interoperate with this hub on those
-points until they close.
+`mimihubd/README.md`, not a divergence. An entry marked CLOSED is kept for its reasoning. Each open entry says, in its
+title, whether it is a part not built yet or a reading of a point the drafts leave open; a strict implementation of
+the affected endpoints may not interoperate with this hub on those points until they close.
 
 <a id="div-1"></a>
 
@@ -153,8 +150,6 @@ Not built yet:
 - **A member's removal, on this side.** A user stays a member of a room on another hub, and keeps getting what its
   hub sends, after a Commit removes them: this provider holds neither the room's participant list nor its tree, so it
   cannot tell which user a list index or a leaf is. mimid's follower does the same, until an explicit leave.
-- **Our own users' requests to another hub**: this provider does not relay its users' `update` or `submitMessage` to
-  the hub of a room hosted elsewhere.
 - **Several FanoutMessages in one `notify` body**: §5.5 allows them. This hub sends one per request; it reads a body
   of several (below).
 
@@ -188,31 +183,29 @@ identity have different answers, not one shared gap:
   does close is a peer naming a requester of another provider for a room on that provider or on a third one. The
   provider-path rate limit is therefore counted on what is proven, the peer's domain, as well as on the requester
   (DIV-23). Unlike `submitMessage`, the draft's own `KeyMaterialRequest` (§5.2) carries a self-signed identity claim (`requesterSignatureKey`/`requesterCredential`/
-  `keyMaterialRequestSignature`) - a real mechanism, not an invented one. This hub checks the
+  `keyMaterialRequestSignature`). This hub checks the
   credential's embedded identity against the claimed `requestingUser` and logs the outcome, but
   never refuses a request over a mismatch, and does not verify the signature itself (the exact
   signed-content scope isn't confirmed against primary source, and this check is diagnostic only -
-  nothing gates on it). **This is a deliberate testing-phase choice, not a settled production
-  security posture.** A self-signed credential has no external trust root without a persistent
+  nothing gates on it). This is a choice for the testing phase, not a production posture. A self-signed credential has no external trust root without a persistent
   identity registry, and this hub's `KeyPackage` store is a one-time-claim object for the add flow,
-  not one - there is nothing durable here to pin a claimed identity's genuine key against.
+  not one - there is nothing durable here to pin a claimed identity's key against.
   Requiring a match before serving would functionally refuse any identity this hub has not already
   interacted with, defeating the point of testing interop with new peers. A production/GA
-  federation policy (rate-limiting repeated unverified claims, or a real persistent identity-key
+  federation policy (rate-limiting repeated unverified claims, or a persistent identity-key
   registry) should be revisited before general availability. A request for another provider's user is forwarded as
   received (DIV-5): this hub does not check its signature and cannot sign one, so the target provider checks it, and
   a KeyPackage is claimed from another provider only for a requester whose client signs the request.
 - **`consent`**: `ConsentEntry` (§5.7) carries no signature field at all in the draft - no
-  self-signed mechanism exists here for this hub to check even if it wanted to. This may be a
-  genuine gap in the draft itself rather than an implementation gap; worth raising with the WG
-  rather than inventing a private signing convention unilaterally.
+  self-signed mechanism exists here for this hub to check. This may be a gap in the draft itself;
+  it is a question for the working group, and this hub adds no private signing convention.
 
 <a id="div-7"></a>
 
 ## DIV-7 - the directory document - CLOSED
 
 §5.1 defines a directory whose top-level keys are the endpoint URLs. This hub's `directory()`
-now publishes those flat, draft-shaped keys (absolute HTTPS URLs) for the six endpoints it
+now publishes those flat, draft-shaped keys (absolute HTTPS URLs) for the nine endpoints it
 wire-routes, alongside the pre-existing `endpoints` (JSON compat lane) and
 `wireEndpoints` (TLS-PL lane, relative paths) nesting, kept as additive non-standard keys for
 existing consumers. A client that looks for a root-level `keyMaterial` key per the draft now
@@ -337,7 +330,8 @@ on the wire.
   credential of another type names no user (DIV-24). A Commit with the change alone is read as it always was, so a participant can be listed
   before any client is added. A Commit that carries a `GroupContextExtensions`, `Update` (by value; one held by
   reference is below), `PreSharedKey`, `ReInit`, `ExternalInit`, `SelfRemove`, changes it may not carry together, or no
-  change is still refused, whichever order it is in.
+  change is still refused, whichever order it is in. An external Commit is the exception for `ExternalInit`, which it
+  must carry once (DIV-1).
 - **A member renewing its own leaf.** An `update` whose bundle is one `Update` proposal, alone, is held the way a leave
   is, for the next Commit at its epoch to include by reference, and only in a room whose tree the hub keeps: the hub
   must tell whose leaf it replaces. It verifies against the sender's leaf in that tree, the requester must speak for the
@@ -384,8 +378,8 @@ on the wire.
     the epoch it is sent in is also the one its references are read at.
   - Refused as a leave (`invalidProposal`, nothing held): a change that adds a participant or changes a role, a
     room-policy change, two changes, proposals of more than one epoch, or `Remove`s with no change (a Commit of
-    `Remove`s alone is one this hub does not read, so holding those would hold the room). Held proposals are not fanned
-    out: the hub sends no `/notify` (see Framing), so the committer learns of them from its own provider.
+    `Remove`s alone is one this hub does not read, so holding those would hold the room). Held proposals are fanned
+    out when they are held (DIV-5).
   - **Open: the peer of a Commit is not bound.** `update` takes a Commit from any peer the transport trusts, whatever
     room it names, as before, so a peer can send a Commit for a room it has no participant in; the leave is bound to the
     removed users' provider, the Commit is not. Binding the peer to a provider of the room on every `update` is the fix.
@@ -413,12 +407,13 @@ on the wire.
   from the room's latest accepted Commit (above). A leave past a bound is `notAllowed` saying which bound; it reaches
   that answer only from the provider of a participant it removes. A SQLite failure is a 500 with no body. The Welcome,
   `GroupInfoOption` and `RatchetTreeOption` of a Commit bundle are read and suite-gated; a Full GroupInfo and full tree
-  seed an untracked room, and a Full GroupInfo is checked against a tracked room's group. None of them is relayed: `success` means the participant-list or room-policy change was
-  applied, not that the Commit was distributed (§5.3's "will be distributed"). A body that is only
+  seed an untracked room, and a Full GroupInfo is checked against a tracked room's group. `success` means the change
+  was applied; the Commit, with its Welcome and `RatchetTreeOption`, is then fanned out to the room's providers (DIV-5),
+  and a failure to queue it does not undo the change. A body that is only
   the Commit, without the bundle around it, is refused.
-- The four room-admin RPCs (`roomPolicy`/`memberRole`/`addParticipant`/`authorizeSender`) remain
-  JSON-compat-lane only - `update` is the wire-lane mechanism for the two operations it
-  carries (roster and policy changes); it is not a wire-framing of those four RPCs themselves.
+- `roomPolicy`, `memberRole` and `addParticipant` are the operator's, on the loopback listener (DIV-16), and
+  `authorizeSender` is a JSON-lane query. `update` is the wire-lane mechanism for the two operations it carries
+  (roster and policy changes); it is not a wire framing of those routes.
 
 Verified against a captured real `openmls` Commit, freshly re-encoded ones each test run, an
 end-to-end participant-list apply, an end-to-end room-policy apply, and rejection cases for an
@@ -439,9 +434,9 @@ length-prefixed window. `id_request_extensions`/`id_response_extensions` (§5.8)
 `abuse_extensions` (§5.9, the same `AppDataDictionary` type) stay opaque length-prefixed blobs - the
 decoder consumes these fields without interpreting or retaining their contents, since nothing here
 produces or consumes those specific fields.
-`update`'s `RatchetTreeOption` field (§5.3) also stays opaque, for the same reason as the rest
-of `update`'s codec: no live accept-path exists yet. The wire vectors fill it with a real option
-(see DIV-12), not filler bytes, so a decoder that reads it is not thrown by them. A `Full` `GroupInfoOption` is read raw and
+`update`'s `RatchetTreeOption` (§5.3) is read: a `full` tree seeds an untracked room's tree (DIV-10), and a tracked
+room takes any option, since the hub moves its own tree on. The wire vectors carry a valid option (DIV-12), so a
+decoder that reads it is not thrown by them. A `Full` `GroupInfoOption` is read raw and
 suite-gated; a `Partial` one is read raw too (DIV-12).
 
 <a id="div-18"></a>
@@ -526,11 +521,10 @@ is read and written back unchanged. The hub still sends `partialSuccess`, until 
 component `0x0022` (`participant_list`, protocol-07 §10.3), or the custom proposal of the
 private type `0xF7A0` (`mimiParticipantList`). Both carry the draft's `ParticipantListUpdate`
 encoding and are applied the same way. `0xF7A0` is a compatibility carrier for clients that do not
-yet send the change as an AppDataUpdate, and is to be removed once they do. The openmls release this crate pins (0.9.2) is built
-without its `extensions-draft` feature and cannot read an AppDataUpdate, so `commit_wire` reads
-the proposals window itself and rewrites an AppDataUpdate to the `0xF7A0` form for reading only; the
-bytes of the Commit are never changed. A fanned-out Commit or proposal reaching `/notify` is refused before it is read
-(see below).
+yet send the change as an AppDataUpdate, and is to be removed once they do. `mimi-core` builds openmls (pinned at a
+git revision) without its `extensions-draft` feature, so `commit_wire` reads the proposals window itself and rewrites
+an AppDataUpdate to the `0xF7A0` form for reading only; the bytes of the Commit are never changed. `mimihubd` builds
+openmls with the feature, for the tracked rooms' `PublicGroup` (DIV-10).
 
 Protocol-07 §5.3 sends a room-policy change as an AppDataUpdate for the room policy components of
 room-policy-04, with values `0x0024` to `0x0030` suggested and not yet registered. This hub reads two:
@@ -761,13 +755,6 @@ is no new vector to add and every one still reads and writes byte for byte.
   breaks a tie by the lowest message ID.
 - **Not built.** The three `MsgUri` fields of `MessageDerivedValues` (`senderClientUrl`, `senderUserUrl`, `roomUrl`) have no
   type in this crate, so there is nothing to change for them.
-
----
-
-Divergences are revisited as the drafts move and as the accept-path work (DIV-6, DIV-9, DIV-10)
-lands. DIV-1 through DIV-4 do not block interoperating with another provider on the supported
-surface. DIV-5, DIV-7, and DIV-11 are closed or mostly closed (see above); DIV-6, DIV-8, DIV-9,
-DIV-10, DIV-13, DIV-15, and DIV-16 still do, for the endpoints they touch, until closed.
 
 <a id="div-19"></a>
 

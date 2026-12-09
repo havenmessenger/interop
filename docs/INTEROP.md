@@ -48,7 +48,7 @@ These are the choices Haven's hub runs with, from its policy file (`mimihubd/REA
   ([DIV-23](../DIVERGENCES.md#div-23)).
 - identifierQuery finds only users enrolled on this hub.
 - An external Commit is taken where a room's operational policy allows it, and where a room has no operational policy
-  ([DIV-1](../DIVERGENCES.md#div-1)).
+  ([DIV-1](../DIVERGENCES.md#div-1)). Rooms made through this hub's client lane refuse external Commits.
 - Refusals are RFC 9457 problem details; [`docs/problems.md`](problems.md) lists each type.
 
 ## Reporting what you find

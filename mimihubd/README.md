@@ -22,13 +22,14 @@ on the request/consent/keyMaterial/update/reportAbuse routes plays the same opaq
 the JSON lane's query parameters play. Message delivery follows the room's participant list: what the
 hub accepts for a room it hosts goes to each local participant's queue and, as a FanoutMessage, to
 each other provider with a participant (DIVERGENCES.md, DIV-5). The directory (`/.well-known/mimi-
-protocol-directory`) advertises all eight under `wireEndpoints`, with concrete path templates.
+protocol-directory`) advertises all nine under `wireEndpoints`, with concrete path templates.
 
-`update` (§5.3) takes an `UpdateRequest` and answers an `UpdateRoomResponse`. It handles one bounded
-case: a Commit whose proposal list holds a single proposal changing the room. A participant-list
-change is read from an AppDataUpdate for component `0x0022` or from the private type `0xF7A0`, and a
-room-policy change from an AppDataUpdate for `roles_list` (`0x0025`) or `base_room_policy`
-(`0x0027`), and applies it to the room's stored participant list or policy. For a room whose
+`update` (§5.3) takes an `UpdateRequest` and answers an `UpdateRoomResponse`. A Commit may carry at most one change
+of each kind, with any `Add` and `Remove` proposals: a participant-list change, read from an AppDataUpdate for
+component `0x0022` or from the private type `0xF7A0`, and a room-policy change, from an AppDataUpdate for `roles_list`
+(`0x0025`), `base_room_policy` (`0x0027`) or the operational policy (`0x0024`); the hub applies them to the room's
+stored participant list and policy. A leave's proposals, and one `Update` of a member's own leaf, are held for the
+next Commit (DIVERGENCES DIV-10). For a room whose
 ratchet tree it keeps (a tracked room), the hub first verifies the Commit against the tree with
 openmls: the sender must be a member whose signature verifies, the Commit must be for the room's
 group and epoch, and it must apply to the tree; one that does not is refused and changes nothing.
@@ -42,16 +43,13 @@ the tree, and is otherwise refused (`notAllowed`, saying so); the seeding Commit
 committer (DIV-10). The policy's `untracked_rooms = "accept"` is the other choice: the hub applies changes it cannot
 authorize, reading an untracked room's Commit without verifying its signature, as RFC 9420's delivery-service model
 allows.
-`success` means that change was applied. The hub does not store or relay the Commit; another epoch
-than the room's is `wrongEpoch`. A Commit mixing that proposal with a standard MLS proposal (Add/Remove/Update,
-...) in the same proposal list is refused - full general Commit processing is out of scope for this
-reference hub. `groupInfo` (§5.6) is not built yet (DIV-1): it is the external-commit join
-endpoint, and framing it without the accept-path behind it would wire-format half of a
-security-relevant endpoint. Asset download (§5.10) has no v1
-handler of any kind to frame. The four v1 room-admin JSON endpoints
-(`roomPolicy`/`memberRole`/`addParticipant`/`authorizeSender`) are not protocol-07 endpoints at all -
-they are this hub's own RBAC surface, not part of the draft's wire vocabulary - so there is nothing
-to frame them against.
+`success` means the change was applied; the Commit is then fanned out to the room's providers (DIV-5) and not
+stored. Another epoch than the room's is `wrongEpoch`. A Commit carrying a `GroupContextExtensions`, `PreSharedKey`,
+`ReInit` or `SelfRemove` proposal, or an `Update` by value, is refused; an `ExternalInit` is read only in an external
+Commit (DIV-1). `groupInfo` (§5.6) serves a room's GroupInfo
+for an external join where the room allows one (DIV-1). Asset download (§5.10) has no v1 handler. `roomPolicy`,
+`memberRole` and `addParticipant` are the operator's, on a loopback listener, and `authorizeSender` is a JSON-lane
+query: none is a protocol-07 endpoint, so there is nothing to frame them against.
 
 Output from the wire lane against a live hub, with MLS objects on the wire.
 
@@ -263,8 +261,8 @@ Beyond `cargo run`, this daemon packages like a normal system service:
   [`mimihubd/Cargo.toml`](Cargo.toml)'s `[package.metadata.deb]` section. Creates a dedicated
   system user on install (`debian/postinst`), installs the systemd unit and two config templates
   (`/etc/mimihubd/mimihubd.toml.example`, `/etc/mimihubd/mimihubd.env.example`), and on
-  `purge` (not plain `remove`) wipes `/etc/mimihubd` and `/var/lib/mimihubd` while deliberately
-  leaving the system user in place (`debian/postrm`) - reusing a freed system UID for an unrelated
+  `purge` (not plain `remove`) wipes `/etc/mimihubd` and `/var/lib/mimihubd` and leaves
+  the system user in place (`debian/postrm`) - reusing a freed system UID for an unrelated
   future package is a known packaging hazard. Build it yourself: `cargo install cargo-deb --locked
   && cargo deb -p mimihubd`.
 - **Prebuilt binaries and the `.deb`**: attached to each GitHub Release by
@@ -328,7 +326,7 @@ the file - see [`debian/mimihubd.toml.example`](debian/mimihubd.toml.example) an
 The daemon never falls back to plain HTTP: a missing certificate, key, or CA path is a hard error
 at startup, not a degraded-but-running mode - and mTLS material is validated *before* the SQLite
 store is opened, so a bad or missing certificate fails before anything touches disk. An
-unrecognized key in a `--config` file is logged as a warning (not a hard error - a genuinely new,
+unrecognized key in a `--config` file is logged as a warning (not a hard error: a new,
 forward-compatible key should not break parsing), which also means a *typo'd* key surfaces as a
 diagnostic instead of a silent no-op.
 
@@ -644,7 +642,7 @@ CERT=/tmp/mimihubd-demo/client-cert.pem KEY=/tmp/mimihubd-demo/client-key.pem \
 PEER_USER=mimi://other.example/u/alice ../examples/seed_table.sh seed
 ```
 
-The KeyPackages are real ones under ciphersuite 0x0001, made by
+The KeyPackages are valid ones under ciphersuite 0x0001, made by
 [`../examples/seed_fixtures.rs`](../examples/seed_fixtures.rs). Their private keys are never written anywhere, so a
 Welcome made for a seeded user cannot be opened: the users exist for the hub's answers, not to join a group.
 
@@ -653,13 +651,13 @@ says whether the handle it was given is enrolled.
 
 ## What this hub does not do (v1 scope)
 
-- **§5.6 GroupInfo / external-commit join.** Not built yet; membership is add-driven.
+- **Joining codes and preauthorized users (§5.6).** An external join is taken only by a listed user's new client or
+  an open join (DIV-1, DIV-26).
 - **Assets / OHTTP (§5.10).** v1 is messaging-only.
-- **General `update` (§5.3) Commit processing.** Only a Commit whose proposal list holds exactly
-  one participant-list or room-policy proposal is applied - a Commit mixing it with a standard MLS
-  proposal in the same list is refused. An untracked room's Commit is not verified against any
-  group state; a tracked room's is verified against its ratchet tree. The hub does not store or
-  relay the Commit.
+- **Some of `update` (§5.3).** One participant-list update per Commit, where §7.5 allows several; a Commit carrying
+  `GroupContextExtensions`, `PreSharedKey`, `ReInit` or `SelfRemove` is refused. An untracked room's Commit is not
+  verified against any group state, and under the default policy such a room takes a change only in the Commit that
+  seeds its tree (DIV-10).
 - **Who sets a room's policy.** `roomPolicy`, `memberRole` and `addParticipant` are the hub
   operator's, on a loopback listener with no credential; a peer cannot reach them, and they answer
   409 for a tracked room, whose policy and list are its group's. A peer's `update` is checked

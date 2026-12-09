@@ -42,9 +42,8 @@ This crate tracks the relevant IETF drafts/RFCs. Known divergences from the draf
   where the authority is the destination provider.
 - `virtual_clients` - draft-ietf-mls-virtual-clients-01 §5-6: the emulation-group secret
   derivation, Small-Space PRP, reuse guard, and generation-ID mechanism.
-- `spec_capability_proof` (test-only, `external-ops` feature, off by default) - proves
-  openmls's own external-commit and external-proposal mechanisms are real and testable, for a
-  full-fidelity consumer. A test, not an acceptance path; see `gate`'s join note and DIV-1.
+- `spec_capability_proof` (test-only, `external-ops` feature, off by default) - exercises
+  openmls's own external-commit and external-proposal mechanisms, for a full-fidelity consumer. A test, not an acceptance path; see `gate`'s join note and DIV-1.
 
 `mimihubd/` (the reference hub daemon) consumes these modules and adds the HTTP transport, mTLS
 termination, and durable storage. It reads which user a member's credential names in one module,
@@ -71,13 +70,13 @@ throughout.
 
 ## Wire-format conformance
 
-`mimihubd`'s v1 started as a JSON-only compatibility lane. As of the routes in
-`mimihubd/src/http.rs`, the directory endpoint plus 14 `/mimi/v1/*` JSON routes are live, and 6 of
-them (`keyMaterial`, `submitMessage`, `notify`, `identifierQuery`, `requestConsent`,
-`updateConsent`) also have a `/mimi/pl/*` route speaking `draft-ietf-mimi-protocol`'s TLS
-presentation-language (TLS-PL) framing directly. Both lanes read and write the same underlying
-store. The remaining JSON-only routes (room policy, member role, participant, sender
-authorization) are local hub-administration RPCs without a spec wire equivalent.
+`mimihubd`'s v1 started as a JSON-only compatibility lane. The peer listener (`mimihubd/src/http.rs`) now serves the
+directory, ten `/mimi/v1/*` JSON routes and the `/mimi/pl/*` routes that speak `draft-ietf-mimi-protocol`'s TLS
+presentation-language (TLS-PL) framing for nine operations: `keyMaterial`, `update`, `submitMessage`, `notify`,
+`groupInfo`, `requestConsent`, `updateConsent`, `identifierQuery` and `reportAbuse`. Both lanes read and write the same
+store. `authorizeSender` is a JSON-only query with no wire equivalent. The operator's routes (`roomPolicy`,
+`memberRole`, `addParticipant`, `untrackRoom`, the outbox and a local user's queues) are on a loopback listener of their
+own (`mimihubd/src/admin.rs`), and a provider's own clients reach the hub on the client lane (DIV-19).
 
 One known nuance: on the JSON lane, the consent endpoints (`requestConsent`/`updateConsent`)
 return HTTP 422 rather than the documented always-201 response when the request body fails to

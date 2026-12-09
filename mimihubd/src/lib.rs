@@ -1,6 +1,7 @@
 //! mimihubd - a reference MIMI hub daemon (native, server-side).
 //!
-//! v1 hub semantics: add-driven membership, text-only content, suite 0x0001 only. The stateful
+//! v1 hub semantics: membership by Add, or by external join where a room allows it; text-only content; the
+//! ciphersuites the policy accepts. The stateful
 //! request-handling core is [`Provider`] (backed by the durable [`store::SqliteStore`]); the async
 //! HTTP transport is [`http`]; mTLS termination is [`tls`]. Every foreign-input path runs the
 //! `mimi-core` gate before openmls.
@@ -10,17 +11,9 @@
 //!   [`Provider::ingest_foreign_keypackage`] (K5)     [`Provider::submit_notify`]           (M5)
 //!   [`Provider::ingest_foreign_welcome`]    (K5)     [`Provider::identifier_query`]        (DIV-4/C3)
 //!
-//! The full HTTP route table (14 `/mimi/v1/*` JSON routes plus the directory endpoint) lives in
-//! [`http`], not duplicated here - see that module for the current list rather than risking a
-//! second copy going stale. 6 of those routes (`keyMaterial`, `submitMessage`, `notify`,
-//! `identifierQuery`, `requestConsent`, `updateConsent`) also have a live `/mimi/pl/*` route
-//! speaking draft-ietf-mimi-protocol's TLS presentation-language (TLS-PL) wire framing directly,
-//! reading and writing the same underlying store as the JSON lane. A seventh, `reportAbuse`, has a
-//! wire route only (§5.9, DIV-8: metadata-only, no JSON-lane twin exists).
-//!
-//! Out of v1 scope (see DIVERGENCES.md at the repo root for the full list): §5.6
-//! GroupInfo/external-commit join (DIV-1), non-0x0001 suites (DIV-2, enforced by the gate),
-//! assets+OHTTP §5.10 (DIV-3).
+//! The peer route table, the JSON lane and the `/mimi/pl/*` wire lane, is in [`http`]; the operator's routes are in
+//! [`admin`] and the client lane's in [`client_http`]. Out of v1 scope: assets and OHTTP (§5.10, DIV-3); the rest of
+//! what is not built is in DIVERGENCES.md at the repo root.
 
 pub mod activity;
 pub mod admin;

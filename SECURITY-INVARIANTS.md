@@ -82,12 +82,13 @@ nor a lane request on the peer listener. A lane request verifies only with a key
 that user and takes no user from the body (`client_http.rs`). In a room change the user speaks only for themself
 (`requester.rs`): a leave removes only them, an external Commit joins only them, a GroupInfo that seeds a room's tree
 is signed by them. A peer never speaks for a user of this hub, whatever domains its proof names: a leave removing one,
-an external Commit joining one, or a GroupInfo signed by one is refused from the provider path. A KeyPackage the user publishes names them, exactly, in its basic credential. Each user has a
+an external Commit joining one, or a GroupInfo signed by one is refused from the provider path. A KeyPackage the user publishes names them, exactly, in its credential: a Basic identity, or the `mimi:` URI of a `did_webvh` log (DIV-24). Each user has a
 bounded number of requests a minute.
 
 ## The operator's routes listen on loopback only
 
-`roomPolicy`, `memberRole` and `addParticipant` change a room's policy, roles and participants. They are not served to
+`roomPolicy`, `memberRole` and `addParticipant` change a room's policy, roles and participants; `untrackRoom` drops a
+room's tree, and the outbox and local queue routes let the operator see and drop deliveries. They are not served to
 peers: only on the listener `MIMI_ADMIN_BIND_ADDR` names, and the hub does not start if that address is not 127.0.0.0/8
 or `::1` (`mimihubd/src/admin.rs`). Unset, there is no such listener.
 

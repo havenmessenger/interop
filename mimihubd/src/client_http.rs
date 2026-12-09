@@ -237,7 +237,8 @@ struct Count {
     count: usize,
 }
 
-/// Publish KeyPackages for the user: each names the user in its basic credential and passes the suite gate.
+/// Publish KeyPackages for the user: each names the user in its credential (Basic or did_webvh, DIV-24) and passes the
+/// suite gate.
 async fn publish(
     State(state): State<LaneState>,
     Extension(user): Extension<LaneUser>,

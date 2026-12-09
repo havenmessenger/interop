@@ -3,8 +3,8 @@
 Making secure-messaging protocols interoperable - part of
 [Haven](https://havenmessenger.com).
 
-We implement **MIMI** (the IETF's *More
-Instant Messaging Interoperability* drafts) and **MLS** (Messaging Layer Security, RFC 9420)
+We implement MIMI (the IETF's *More
+Instant Messaging Interoperability* drafts) and MLS (Messaging Layer Security, RFC 9420)
 as working code another service can run against, and contribute what implementing surfaces
 back to the working groups.
 

@@ -18,6 +18,9 @@ mechanism and a client calls it.
 | `draft-ietf-mimi-room-policy` | -04 |
 | `draft-ietf-mls-extensions` | -10 (AppDataUpdate) |
 | `draft-ietf-mls-virtual-clients` | -01 |
+| `draft-atwood-mls-didwebvh-credential` | -00, at the reference implementation's code points (DIV-24) |
+| `draft-atwood-mimi-provider-auth` | -00 (request signatures, DIV-16) |
+| `draft-ietf-mls-ratchet-tree-options` | `full` and `partial` GroupInfo (DIV-12) |
 
 ## Transport and directory (protocol-07 §4.1, §5.1)
 
@@ -25,7 +28,7 @@ mechanism and a client calls it.
 |---|---|---|---|---|
 | T1 | 4.1 | Inter-provider requests over HTTPS | Implemented | `mimihubd/src/tls.rs`: the peer listener serves TLS only |
 | T2 | 4.1 | Target provider in `Host` | Partly | Not compared with this hub's domain (DIV-16) |
-| T3 | 4.1 | Source provider in `From` | Partly | Checked against the certificate when present, not required (DIV-16) |
+| T3 | 4.1 | Source provider in `From` | Implemented | Required on every peer request but the directory, and must name a domain the request's proof authenticates (DIV-16) |
 | T4 | 4.1 | Mutually authenticated TLS | Implemented | Client certificate from the CA bundle, or a DNS-key request signature (`provider_auth.rs`); any CA may name any provider (DIV-16) |
 | T5 | 5.1 | Publish `/.well-known/mimi-protocol-directory` | Implemented | `Provider::directory`; also on a plain listener of its own |
 
@@ -46,7 +49,7 @@ mechanism and a client calls it.
 | R1 | 5.3, 7.5 | Participant-list changes as an AppDataUpdate (`mimiParticipantList`) | Implemented | `src/commit_wire.rs`, `src/participant_list.rs`; also read from the `0xF7A0` compatibility carrier (DIV-15) |
 | R2 | 5.3, 7.5 | Removing an active user together with the MLS Remove | Client | The library's update codec; the client builds the Commit |
 | R3 | 5.3 | Hub refuses a removed participant's messages, Commits and proposals (except Remove and SelfRemove) | Implemented | `Provider::authorize_sender` on `submitMessage` |
-| W4 | 5.3 | `update` (HandshakeBundle) wire codec | Partly | One room-changing proposal per Commit, with or without Add and Remove (DIV-10); a tracked room's Commit is verified against its ratchet tree; the Commit is not stored or relayed |
+| W4 | 5.3 | `update` (HandshakeBundle) wire codec | Partly | At most one change of each kind per Commit, with any Adds and Removes; one participant-list update per Commit (DIV-10); a tracked room's Commit is verified against its ratchet tree and then fanned out (DIV-5) |
 | W11 | 5.3 | A room-policy change is an AppDataUpdate for a room-policy component | Implemented | `roles_list` and `base_room_policy` (DIV-15) |
 
 ## Messages and fan-out (protocol-07 §5.4, §5.5)
@@ -131,6 +134,14 @@ mechanism and a client calls it.
 | P7 | 8.6 | Who may change the room's roles, base policy and operational policy | Implemented for tracked rooms | `canChangeRoleDefinitions`, `canChangeRoomMembershipStyle`, `canChangeMlsOperationalPolicies` for the proposer (DIV-15, DIV-18) |
 | P5 | 8.3 | Hub enforces `canSendMessage` | Implemented | `authorize_sender`, by the sender's role |
 | P6 | 9 | One stored policy is the authority at each check | Implemented | `room_policy` table |
+
+## did:webvh credentials (draft-atwood-mls-didwebvh-credential)
+
+| ID | § | Requirement | Status | Where |
+|---|---|---|---|---|
+| D1 | Binding to the LeafNode | A `did_webvh` credential's log verifies and authorizes the leaf's signature key | Implemented | `mimihubd/src/credential.rs`, through `mls-didwebvh`; the user is the head's one `mimi:` URI (DIV-24) |
+| D2 | Group rules | Expected heads, record matches, consistency, authorization, on each tracked Commit and seed | Implemented | `mimihubd/src/didwebvh_rules.rs` |
+| D3 | Successor Credentials | A renewed leaf carries the same member's log forward | Implemented | `credential::is_successor`; the `mimi:` URI must stay the same too (DIV-24) |
 
 ## Virtual clients (mls-virtual-clients-01 §5-§6)
 

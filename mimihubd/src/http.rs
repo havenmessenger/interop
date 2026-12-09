@@ -18,13 +18,13 @@
 //! Wire lane (protocol-07 §5 TLS presentation language, alongside the JSON compat lane above; a
 //! foreign implementation speaking the draft's actual wire format hits these instead):
 //!   POST /mimi/pl/submitMessage/:room_id            (§5.4, SubmitMessageRequest/Response bodies)
-//!   POST /mimi/pl/requestConsent/:target_domain     (§5.7 C1, ConsentEntry body, always 201)
-//!   POST /mimi/pl/updateConsent/:requester_domain   (§5.7 C2, ConsentEntry body, always 201)
+//!   POST /mimi/pl/requestConsent/:target_domain     (§5.7 C1, ConsentEntry body, 202)
+//!   POST /mimi/pl/updateConsent/:requester_domain   (§5.7 C2, ConsentEntry body, 202)
 //!   POST /mimi/pl/keyMaterial/:target_user          (§5.2, KeyMaterialRequest/Response bodies)
 //!   POST /mimi/pl/notify/{roomId}                   (§5.5, inbound-receive only, FanoutMessage)
 //!   POST /mimi/pl/identifierQuery                   (§5.8, IdentifierResponse; DIV-4 no-oracle)
 //!   POST /mimi/pl/reportAbuse/:room_id              (§5.9, DIV-8 metadata-only - no AbusiveMessage)
-//!   POST /mimi/pl/update/:room_id                   (§4.3.2, DIV-10 - single custom proposal only)
+//!   POST /mimi/pl/update/:room_id                   (§5.3, a Commit bundle, a leave or an Update; DIV-10)
 //!   POST /mimi/pl/groupInfo/:room_id                (§5.6, external-commit join; DIV-1)
 //! Every refusal (4xx or 5xx) carries an RFC 9457 problem body (`crate::problem`, `docs/problems.md`). Most wire-route
 //! path segments
