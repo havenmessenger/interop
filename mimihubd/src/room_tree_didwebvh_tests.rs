@@ -870,3 +870,6 @@ fn an_untracked_room_takes_no_log_move() {
         "PLANT-DIDWEBVH-LOG-MOVE-UNTRACKED: {refused:?}"
     );
 }
+
+#[path = "didwebvh_pass_tests.rs"]
+mod passed;

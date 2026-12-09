@@ -6,6 +6,9 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: a did_webvh check that passes is logged, as a refusal already was: a seed or a Commit held to the group
+  rules logs the room, the epoch, the sending provider and how many did_webvh leaves and recorded heads it checked. A
+  room with no record and no did_webvh leaf logs nothing new.
 - mimihubd: a room whose tree the hub keeps takes a member's Commit that references no proposals and renews only its
   own path (RFC 9420 §12.4: forward secrecy and post-compromise security for its sender), as it already took one
   carrying the `did_webvh_heads` record. Any Commit that adds and removes no client and changes no list, policy or

@@ -87,23 +87,46 @@ fn record_present(context: &GroupContext) -> bool {
     heads_component().is_some_and(|heads| crate::room_tree::app_data(context, heads).is_some())
 }
 
+/// What a check that passed held to the group rules: the tree's `did_webvh` leaves and the record's heads, after the
+/// Commit or in the seed. The hub logs it, so a passing check is seen as well as a refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Passed {
+    pub(crate) leaves: usize,
+    pub(crate) heads: usize,
+}
+
+impl std::fmt::Display for Passed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} did_webvh leaves, {} recorded heads",
+            self.leaves, self.heads
+        )
+    }
+}
+
 /// A Commit's checks, given the GroupContext before it and after it and the members of the tree after it (each leaf's
-/// credential and signature key). Nothing is checked in a room with no record before the Commit and no `did_webvh` leaf
-/// after it.
+/// credential and signature key): what was held to the group rules, or `None` when they had nothing to hold, in a room
+/// with no record before the Commit and no `did_webvh` leaf after it.
 pub(crate) fn check_commit(
     before: &GroupContext,
     after: &GroupContext,
     members_after: impl Iterator<Item = (Credential, Vec<u8>)>,
-) -> Result<(), &'static str> {
+) -> Result<Option<Passed>, &'static str> {
     let leaves = did_webvh_leaves(members_after)?;
     let previous = record(before)?;
     // Nothing to check in a room that had no record, has no did_webvh leaf and is not given a record; one that is
     // given a record with no leaf to record fails Record matches below, as the expected record is empty.
     if previous.is_none() && leaves.is_empty() && !record_present(after) {
-        return check_external_senders(after);
+        return check_external_senders(after).map(|()| None);
     }
     check_context(after, !leaves.is_empty())?;
-    commit_on_records(previous.as_ref(), record(after)?.as_ref(), &leaves)
+    let resulting = record(after)?;
+    commit_on_records(previous.as_ref(), resulting.as_ref(), &leaves)?;
+    Ok(Some(Passed {
+        leaves: leaves.len(),
+        heads: resulting.map_or(0, |heads| heads.heads().len()),
+    }))
 }
 
 /// The rules for a Commit over the records before and after it (absent: empty) and the tree's `did_webvh` leaves after
@@ -128,14 +151,18 @@ pub(crate) fn commit_on_records(
 pub(crate) fn check_join(
     context: &GroupContext,
     members: impl Iterator<Item = (Credential, Vec<u8>)>,
-) -> Result<(), &'static str> {
+) -> Result<Option<Passed>, &'static str> {
     let leaves = did_webvh_leaves(members)?;
     let heads = record(context)?;
     if heads.is_none() && leaves.is_empty() {
-        return check_external_senders(context);
+        return check_external_senders(context).map(|()| None);
     }
     check_context(context, !leaves.is_empty())?;
-    join_on_records(heads.as_ref(), &leaves)
+    join_on_records(heads.as_ref(), &leaves)?;
+    Ok(Some(Passed {
+        leaves: leaves.len(),
+        heads: heads.map_or(0, |heads| heads.heads().len()),
+    }))
 }
 
 /// The rules a joiner checks over the record it receives (absent: empty) and the tree's `did_webvh` leaves.

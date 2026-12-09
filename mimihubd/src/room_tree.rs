@@ -788,7 +788,7 @@ impl Provider {
                     UpdateRefusal::Store,
                 )
             })?;
-            crate::didwebvh_rules::check_commit(
+            let passed = crate::didwebvh_rules::check_commit(
                 group.group_context(),
                 staged.group_context(),
                 after
@@ -796,6 +796,13 @@ impl Provider {
                     .map(|member| (member.credential, member.signature_key)),
             )
             .map_err(|why| refused(why, sender_provider.clone(), UpdateRefusal::Invalid(why)))?;
+            if let Some(passed) = passed {
+                eprintln!(
+                    "[mimihubd] {room_uri}: a Commit to epoch {} from {} passed the did_webvh rules ({passed})",
+                    staged.group_context().epoch().as_u64(),
+                    sender_provider.as_deref().unwrap_or("an unknown sender")
+                );
+            }
         }
         let had_roles_list = app_data(group.group_context(), ROLES_LIST_COMPONENT).is_some();
         Ok(StagedRoomCommit {
@@ -1046,13 +1053,19 @@ impl Provider {
         // A listed participant need not have a client in the tree: protocol-07 §7.5 lets a room list a user none of whose
         // clients is a member (an inactive participant). What the tree holds is checked the other way, below: every
         // client is a listed user's.
-        crate::didwebvh_rules::check_join(
+        let passed = crate::didwebvh_rules::check_join(
             candidate.group_context(),
             candidate
                 .members()
                 .map(|member| (member.credential, member.signature_key)),
         )
         .map_err(Some)?;
+        if let Some(passed) = passed {
+            eprintln!(
+                "[mimihubd] {room_uri}: a seed at epoch {} from {provider} passed the did_webvh rules ({passed})",
+                candidate.group_context().epoch().as_u64()
+            );
+        }
         // The room's policy and list are its GroupContext's from here (room-policy PR #52: a roles_list is set when the
         // group is created). Read and checked before anything is written.
         let context = candidate.group_context();
