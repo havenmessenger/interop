@@ -1556,9 +1556,32 @@ impl SqliteStore {
         )
     }
     pub fn fetch_welcome(&self, recipient: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(self.take_welcome_item(recipient)?.map(|item| item.bytes))
+    }
+
+    /// Take the oldest Welcome queued for `recipient`, with the room and the `RatchetTreeOption` its row was queued
+    /// with. One statement removes the row and returns all of it, so the tree handed out is always the row's own and
+    /// is never left behind or lost between a read and a delete.
+    pub fn take_welcome_item(&self, recipient: &str) -> anyhow::Result<Option<QueuedItem>> {
         let recipient = mimi_core::uri::canonical(recipient);
-        let recipient = recipient.as_str();
-        self.dequeue("welcomes", recipient)
+        Ok(self
+            .conn
+            .query_row(
+                "DELETE FROM welcomes \
+                 WHERE id = (SELECT id FROM welcomes WHERE recipient = ?1 ORDER BY id LIMIT 1) \
+                 RETURNING id, bytes, ts, room, ratchet_tree_option",
+                params![recipient],
+                |r| {
+                    Ok(QueuedItem {
+                        id: r.get(0)?,
+                        bytes: r.get(1)?,
+                        received_at: r.get(2)?,
+                        room: r.get(3)?,
+                        ratchet_tree_option: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
     }
     /// Make every later message enqueue fail as a store error (not a refusal), for tests of what a fan-out does then.
     #[cfg(test)]

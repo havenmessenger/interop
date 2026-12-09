@@ -14,11 +14,13 @@
 //!   GET  /mimi/v1/consentOutbox                     (each queue of consent messages waiting for another provider)
 //!   POST /mimi/v1/dropConsentOutbox?domain=         (drop one such queue, every row of it)
 //!   POST /mimi/v1/operator/keyMaterial?user=        (publish a KeyPackage for a user of this provider)
-//!   GET  /mimi/v1/operator/welcome?user=            (take one Welcome queued for a user of this provider)
+//!   GET  /mimi/v1/operator/welcome?user=            (take one Welcome queued for a user of this provider; its bytes,
+//!                                                    or with `Accept: application/json` its room and tree option too)
+//!   GET  /mimi/v1/operator/consentRequests?user=&after=  (the consent requests made of a test user of this provider)
 //!   GET  /mimi/v1/operator/message?user=            (take one message queued for a user of this provider)
 //!   POST /mimi/v1/operator/consent                  (record a user of this provider's grant or revoke)
 //!
-//! The last four are the operator's way to stand in for a local user, for demos and tests: on the provider path a peer
+//! The last five are the operator's way to stand in for a local user, for demos and tests: on the provider path a peer
 //! does them only for its own users, and a local user records its own consent decisions through its client lane.
 //!
 //! The listener is safe without credentials only while nothing a peer sends can make the hub connect to it. The hub's
@@ -55,6 +57,10 @@ pub fn build_admin_router(provider: SharedProvider) -> Router {
             post(publish_for_local_user),
         )
         .route("/mimi/v1/operator/welcome", get(take_welcome))
+        .route(
+            "/mimi/v1/operator/consentRequests",
+            get(consent_requests_for_local_user),
+        )
         .route("/mimi/v1/operator/message", get(take_message))
         .route("/mimi/v1/operator/consent", post(decide_for_local_user))
         .with_state(provider)
@@ -150,6 +156,9 @@ pub fn admin_bind_addr(value: &str) -> anyhow::Result<SocketAddr> {
 }
 
 #[cfg(test)]
+#[path = "admin_operator_inbox_tests.rs"]
+mod operator_inbox_tests;
+#[cfg(test)]
 #[path = "admin_tests.rs"]
 mod tests;
 
@@ -170,16 +179,99 @@ async fn publish_for_local_user(
     }
 }
 
-/// Take one queued Welcome for a user of this provider: 200 + bytes, 404 when none.
+/// A Welcome the operator takes, as JSON: its bytes, and the room and `RatchetTreeOption` it was queued with (each left
+/// out when the row has none), base64 as on the client lane's inbox.
+#[derive(serde::Serialize)]
+struct TakenWelcome {
+    bytes: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    room: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ratchet_tree_option: Option<String>,
+}
+
+/// Whether the request asks for JSON.
+fn wants_json(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get_all(axum::http::header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|media| media.split(';').next().unwrap_or("").trim() == "application/json")
+}
+
+/// Take one queued Welcome for a user of this provider: 200 + its bytes, or, asked for `application/json`, 200 + the
+/// Welcome with the room and tree option it was queued with (a joiner whose GroupInfo carries no tree needs the
+/// option); 404 when none. The row goes either way.
 async fn take_welcome(
     State(p): State<SharedProvider>,
     Query(q): Query<crate::http::UserQuery>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    use base64::Engine;
     let g = crate::http::lock(&p);
     if !g.is_local_user(&q.user) {
         return crate::problem::NOT_PERMITTED.response();
     }
-    taken(g.take_local_welcome(&q.user))
+    if !wants_json(&headers) {
+        return taken(g.take_local_welcome(&q.user));
+    }
+    let base64 = base64::engine::general_purpose::STANDARD;
+    match g.take_local_welcome_item(&q.user) {
+        Ok(Some(item)) => Json(TakenWelcome {
+            bytes: base64.encode(&item.bytes),
+            room: item.room,
+            ratchet_tree_option: item.ratchet_tree_option.map(|tree| base64.encode(tree)),
+        })
+        .into_response(),
+        Ok(None) => crate::problem::NOT_FOUND.response(),
+        Err(_) => crate::problem::INTERNAL_ERROR.response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConsentRequestsQuery {
+    user: String,
+    #[serde(default)]
+    after: i64,
+}
+
+/// The consent requests made of a test user of this provider and still pending, oldest first, after `after`, as the
+/// client lane's `consentRequests` lists them to the user: what the operator answers with `operator/consent`. Only for
+/// users the policy lists in `operator_consent_test_users`, as that route is; 403 for anyone else.
+async fn consent_requests_for_local_user(
+    State(p): State<SharedProvider>,
+    Query(q): Query<ConsentRequestsQuery>,
+) -> Response {
+    let g = crate::http::lock(&p);
+    if !g.is_local_user(&q.user) || !g.is_operator_consent_test_user(&q.user) {
+        return crate::problem::NOT_PERMITTED.response();
+    }
+    let user = if q.user.contains("://") {
+        q.user.clone()
+    } else {
+        format!("mimi://{}/u/{}", g.domain(), q.user)
+    };
+    match g.lane_consent_requests(
+        &user,
+        q.after,
+        mimihubd_api::wire::ConsentRequestsQuery::MAX_LIMIT,
+        crate::http::now_unix(),
+    ) {
+        Ok(requests) => Json(mimihubd_api::wire::ConsentRequests {
+            requests: requests
+                .into_iter()
+                .map(|request| mimihubd_api::wire::ConsentRequestItem {
+                    seq: request.seq,
+                    requester: request.requester,
+                    room: request.room,
+                    at: request.at,
+                })
+                .collect(),
+        })
+        .into_response(),
+        Err(_) => crate::problem::INTERNAL_ERROR.response(),
+    }
 }
 
 /// Take one queued message for a user of this provider: 200 + bytes, 404 when none.

@@ -6,6 +6,17 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: the operator's `GET /mimi/v1/operator/welcome` answers, to a request with `Accept: application/json`, the
+  Welcome with the room and the `RatchetTreeOption` it was queued with; the row and its tree are taken in one statement.
+  Without that header it answers the bytes, as before. `GET /mimi/v1/operator/consentRequests?user=&after=` lists the
+  pending consent requests made of a test user the policy lists in `operator_consent_test_users`.
+- mimihubd: a consent decision made for a user of this hub, through the client lane or the operator's
+  `operator/consent`, reaches the requester's provider with retry. The lane still sends it once at once; what a retry
+  can fix (no connection, a 5xx, 408, 429) is queued, and a 4xx or a directory without the endpoint is final. The
+  operator route queues every grant for another provider's user, and a revoke when `consent_revoke_notifies` is set.
+  The queue is a `consent_outbox` table of its own, one FIFO per domain, delivered by the outbox worker with its backoff;
+  a consent route's `2xx` delivers. The operator lists and drops consent queues (`consentOutbox`,
+  `dropConsentOutbox`). A fan-out to a provider whose directory lists no `notify` is now dropped, not retried.
 - `mls_lab` example: `key_package` takes optional `components` and `safe_aad` lists of component ids. Its leaf then
   lists those components in `app_components` beside the lab's own, and names the `safe_aad` ones in a `safe_aad` entry,
   so a lab client can be added to a room that requires components the lab keeps no state for.

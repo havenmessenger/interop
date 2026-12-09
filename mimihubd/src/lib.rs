@@ -716,15 +716,20 @@ impl Provider {
     /// queued under the key the KeyPackage was kept under (its name), and one queued earlier may sit under the URI, so
     /// both are read, the name first, whichever spelling the user is named by.
     pub fn take_local_welcome(&self, user: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(self.take_local_welcome_item(user)?.map(|item| item.bytes))
+    }
+
+    /// [`Self::take_local_welcome`], with the room and the `RatchetTreeOption` the Welcome was queued with.
+    pub fn take_local_welcome_item(&self, user: &str) -> anyhow::Result<Option<store::QueuedItem>> {
         let name = self.key_package_user(user);
-        if let Some(welcome) = self.fetch_welcome(&name)? {
+        if let Some(welcome) = self.store.take_welcome_item(&name)? {
             return Ok(Some(welcome));
         }
         let uri = format!("mimi://{}/u/{name}", self.domain);
         if !self.is_local_user(&uri) || name.contains('/') {
             return Ok(None);
         }
-        self.fetch_welcome(&uri)
+        self.store.take_welcome_item(&uri)
     }
 
     /// Submit an application message (opaque MLS PrivateMessage) for `recipient`. NOT suite-gated - it
