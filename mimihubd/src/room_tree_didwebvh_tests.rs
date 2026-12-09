@@ -817,8 +817,8 @@ fn a_type_change_in_the_update_path_is_not_a_log_move() {
     );
     let refused = apply_on_fresh_hub(&group_info, &tree, true, &bytes);
     assert!(
-        matches!(&refused, Err(UpdateRefusal::Invalid(why)) if *why == crate::list_leaves::CLIENT_CHANGES_USER),
-        "PLANT-DIDWEBVH-LOG-MOVE-TYPE: a credential type change rode in as a log move: {refused:?}"
+        matches!(&refused, Err(UpdateRefusal::Invalid(why)) if *why == crate::list_leaves::CLIENT_CHANGES_CREDENTIAL_TYPE),
+        "PLANT-DIDWEBVH-LOG-MOVE-TYPE: a credential type change rode in as a log move, or was refused as another user: {refused:?}"
     );
 }
 

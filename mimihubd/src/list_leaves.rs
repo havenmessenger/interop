@@ -70,6 +70,9 @@ pub(crate) const CLIENT_OF_ANOTHER: &str =
      not remove as its own and no member who may kick removed";
 pub(crate) const CLIENT_CHANGES_USER: &str =
     "a client's new leaf names another user than the client's";
+pub(crate) const CLIENT_CHANGES_CREDENTIAL_TYPE: &str =
+    "a client's new leaf carries another credential type than the client's: a Basic leaf and a did_webvh leaf are \
+     not successors of each other";
 pub(crate) const NOT_OWN_CLIENT: &str =
     "not-own-client: the Commit adds a further client of a listed participant that is not the committer's own";
 pub(crate) const NO_ADD_OWN_CLIENT: &str =
@@ -86,12 +89,19 @@ pub(crate) fn require_paired(
     policy: Option<&RoomPolicy>,
 ) -> Result<(), &'static str> {
     let listed_after = |user: &str| view.after.iter().any(|listed| listed == user);
-    if view.renewed.iter().any(|(before, after)| {
+    if let Some((before, after)) = view.renewed.iter().find(|(before, after)| {
         !before.as_ref().is_some_and(|(credential, key)| {
             crate::credential::is_successor((credential, key), (&after.0, &after.1))
         })
     }) {
-        return Err(CLIENT_CHANGES_USER);
+        let changes_type = before
+            .as_ref()
+            .is_some_and(|(credential, _)| crate::credential::changes_type(credential, &after.0));
+        return Err(if changes_type {
+            CLIENT_CHANGES_CREDENTIAL_TYPE
+        } else {
+            CLIENT_CHANGES_USER
+        });
     }
     if view
         .added

@@ -6,6 +6,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: a renewed leaf whose credential type changes (Basic to did_webvh, or back) is refused as
+  "a client's new leaf carries another credential type than the client's", not as naming another user. DIVERGENCES
+  states the rule beside the successor rule, and records that each `ClientKeyMaterial` this hub sends names its client
+  with the user's URI.
 - mimihubd: a did_webvh check that passes is logged, as a refusal already was: a seed or a Commit held to the group
   rules logs the room, the epoch, the sending provider and how many did_webvh leaves and recorded heads it checked. A
   room with no record and no did_webvh leaf logs nothing new.

@@ -495,6 +495,12 @@ own or a wider `noCompatibleMaterial`. This crate reads that other form: a test 
 `noCompatibleMaterial` with every client `keyMaterialExhausted` (one client, or several) and checks it
 is read and written back unchanged. The hub still sends `partialSuccess`, until the issue is settled.
 
+Each `ClientKeyMaterial` this hub sends names its client with the user's URI: `clientUri` equals `userUri`. §5.2
+gives each client entry a `clientUri` of its own and does not define one further. This hub keeps a user's KeyPackages
+per user, not per client, and has no client URI to give, so a requester cannot tell two of a user's clients apart by
+`clientUri`. The decoder reads any `clientUri` (one entry or several), and keeps the shapes this hub sends as their
+own variants only when `clientUri` equals `userUri` and the bytes would be written back the same.
+
 <a id="div-15"></a>
 
 ## DIV-15 - three room-policy components are read; the other ten are refused
@@ -933,7 +939,11 @@ SCID with the old log a prefix of the new (the draft's §Successor Credentials) 
 condition is stricter than the credential's own successor rule, and it is a MIMI rule: the participant list is keyed
 by user URI, and protocol-07 §7.5 has "the identifier for each user in participants.user ... the same across all that
 user's clients in the room", so a leaf whose URI changes under an unchanged list entry breaks that for every member.
-A user renamed in its log (same SCID, new URI) therefore leaves the room and joins again under its new URI. The
+A user renamed in its log (same SCID, new URI) therefore leaves the room and joins again under its new URI. A leaf
+whose credential type changes (Basic to `did_webvh`, or back) is never a successor either, even when both name the same
+user: the two credentials bind a user to a key in different ways, and nothing in RFC 9420 or the draft carries one
+into the other. Such a leaf is refused with its own reason ("carries another credential type"), not as a change of
+user; a client that moves to a `did_webvh` credential leaves and joins again. The
 reference implementation's hub refuses the same change (any Update or update path that changes a leaf's user). All of this is read in one module, `mimihubd/src/credential.rs`, so
 a further credential type is added there.
 

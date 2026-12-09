@@ -257,6 +257,33 @@ fn a_client_whose_new_leaf_names_another_user_is_refused() {
     );
 }
 
+/// Bob's Basic leaf renewed as a did_webvh leaf naming Bob is refused as a change of credential type, not as a change of
+/// user: the user is the same. Revert check: report every failed successor as another user, and the answer names the
+/// user.
+#[test]
+fn a_client_whose_new_leaf_changes_credential_type_is_refused_by_name() {
+    let member = crate::mls_fixtures::Member::did_webvh(BOB, "bob");
+    let did_webvh = (
+        member.credential.credential.clone(),
+        member.credential.signature_key.as_slice().to_vec(),
+    );
+    let basic = (
+        openmls::prelude::BasicCredential::new(BOB.as_bytes().to_vec()).into(),
+        vec![7; 32],
+    );
+    for (before, after) in [(basic.clone(), did_webvh.clone()), (did_webvh, basic)] {
+        let view = ListAndLeaves {
+            renewed: vec![(Some(before), after)],
+            ..room()
+        };
+        assert_eq!(
+            require_paired(&view, Some(&may_remove_own())),
+            Err(CLIENT_CHANGES_CREDENTIAL_TYPE),
+            "PLANT-HUB-TYPE-CHANGE"
+        );
+    }
+}
+
 #[test]
 fn a_member_who_may_kick_removes_another_listed_users_client() {
     let view = ListAndLeaves {

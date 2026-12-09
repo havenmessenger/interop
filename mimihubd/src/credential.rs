@@ -132,6 +132,12 @@ pub(crate) fn is_successor(old: (&Credential, &[u8]), new: (&Credential, &[u8]))
     }
 }
 
+/// Whether `new` is of another credential type than `old`, both read: a Basic leaf and a `did_webvh` leaf are never
+/// successors of each other ([`is_successor`]), whatever user each names.
+pub(crate) fn changes_type(old: &Credential, new: &Credential) -> bool {
+    matches!((kind(old), kind(new)), (Some(before), Some(after)) if before != after)
+}
+
 /// The user a Commit's added client belongs to, in canonical form: the user its KeyPackage's credential names for the
 /// KeyPackage's leaf key, read as [`user_uri`] reads it, once the KeyPackage passes the gate's checks for `accepted`
 /// suites. `None` when it names none.
