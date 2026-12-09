@@ -66,6 +66,7 @@ pub mod snapshot;
 pub mod store;
 mod store_canonical;
 pub mod submit;
+mod taken_welcome;
 pub mod telemetry;
 pub mod tls;
 
@@ -710,6 +711,11 @@ impl Provider {
 
     pub fn fetch_welcome(&self, recipient: &str) -> anyhow::Result<Option<Vec<u8>>> {
         self.store.fetch_welcome(recipient)
+    }
+
+    /// [`Self::fetch_welcome`], with the room and the `RatchetTreeOption` the Welcome was queued with.
+    pub fn fetch_welcome_item(&self, recipient: &str) -> anyhow::Result<Option<store::QueuedItem>> {
+        self.store.take_welcome_item(recipient)
     }
 
     /// Take one Welcome queued for a user of this provider, named by name or by URI: a Welcome for a KeyPackage is

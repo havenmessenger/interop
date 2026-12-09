@@ -179,27 +179,6 @@ async fn publish_for_local_user(
     }
 }
 
-/// A Welcome the operator takes, as JSON: its bytes, and the room and `RatchetTreeOption` it was queued with (each left
-/// out when the row has none), base64 as on the client lane's inbox.
-#[derive(serde::Serialize)]
-struct TakenWelcome {
-    bytes: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    room: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ratchet_tree_option: Option<String>,
-}
-
-/// Whether the request asks for JSON.
-fn wants_json(headers: &axum::http::HeaderMap) -> bool {
-    headers
-        .get_all(axum::http::header::ACCEPT)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|media| media.split(';').next().unwrap_or("").trim() == "application/json")
-}
-
 /// Take one queued Welcome for a user of this provider: 200 + its bytes, or, asked for `application/json`, 200 + the
 /// Welcome with the room and tree option it was queued with (a joiner whose GroupInfo carries no tree needs the
 /// option); 404 when none. The row goes either way.
@@ -208,25 +187,14 @@ async fn take_welcome(
     Query(q): Query<crate::http::UserQuery>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    use base64::Engine;
     let g = crate::http::lock(&p);
     if !g.is_local_user(&q.user) {
         return crate::problem::NOT_PERMITTED.response();
     }
-    if !wants_json(&headers) {
+    if !crate::taken_welcome::wants_json(&headers) {
         return taken(g.take_local_welcome(&q.user));
     }
-    let base64 = base64::engine::general_purpose::STANDARD;
-    match g.take_local_welcome_item(&q.user) {
-        Ok(Some(item)) => Json(TakenWelcome {
-            bytes: base64.encode(&item.bytes),
-            room: item.room,
-            ratchet_tree_option: item.ratchet_tree_option.map(|tree| base64.encode(tree)),
-        })
-        .into_response(),
-        Ok(None) => crate::problem::NOT_FOUND.response(),
-        Err(_) => crate::problem::INTERNAL_ERROR.response(),
-    }
+    crate::taken_welcome::json_answer(g.take_local_welcome_item(&q.user))
 }
 
 #[derive(Deserialize)]

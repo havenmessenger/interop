@@ -491,13 +491,15 @@ async fn ingest_welcome(
     }
 }
 
-/// A peer pulls one Welcome queued for one of its own users (deliver-once, FIFO): 200 + bytes, 404 when none. Only
-/// for a user of a domain the peer's proof authenticates; what is queued for a user of this provider is served only
-/// to its operator (`admin.rs`), so a peer gets 403 for one.
+/// A peer pulls one Welcome queued for one of its own users (deliver-once, FIFO): 200 + bytes, or, asked for
+/// `application/json`, 200 + the Welcome with the room and `RatchetTreeOption` it was queued with (`taken_welcome.rs`);
+/// 404 when none. Only for a user of a domain the peer's proof authenticates; what is queued for a user of this
+/// provider is served only to its operator (`admin.rs`), so a peer gets 403 for one.
 async fn fetch_welcome(
     State(p): State<SharedProvider>,
     Query(q): Query<UserQuery>,
     peer: Option<Extension<PeerCert>>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let peer = peer
         .as_ref()
@@ -505,6 +507,9 @@ async fn fetch_welcome(
     let g = lock(&p);
     if !g.peer_serves_user(&q.user, peer) {
         return crate::problem::NOT_PERMITTED.response();
+    }
+    if crate::taken_welcome::wants_json(&headers) {
+        return crate::taken_welcome::json_answer(g.fetch_welcome_item(&q.user));
     }
     match g.fetch_welcome(&q.user) {
         Ok(Some(bytes)) => (StatusCode::OK, bytes).into_response(),
@@ -1286,6 +1291,9 @@ mod peer_deposit_tests;
 #[cfg(test)]
 #[path = "http_peer_path_users_tests.rs"]
 mod peer_path_users_tests;
+#[cfg(test)]
+#[path = "http_peer_welcome_tree_tests.rs"]
+mod peer_welcome_tree_tests;
 #[cfg(test)]
 #[path = "http_private_only_tests.rs"]
 mod private_only_tests;

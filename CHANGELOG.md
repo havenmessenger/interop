@@ -6,6 +6,9 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: a peer's `GET /mimi/v1/welcome` answers, to a request with `Accept: application/json`, the Welcome with the
+  room and the `RatchetTreeOption` it was queued with, as the operator's `operator/welcome` does; without that header
+  it answers the bytes, as before.
 - mimihubd: the operator's `GET /mimi/v1/operator/welcome` answers, to a request with `Accept: application/json`, the
   Welcome with the room and the `RatchetTreeOption` it was queued with; the row and its tree are taken in one statement.
   Without that header it answers the bytes, as before. `GET /mimi/v1/operator/consentRequests?user=&after=` lists the
