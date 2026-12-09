@@ -952,10 +952,15 @@ user who is already listed.
 In a room whose tree the hub keeps, a member's Commit that adds or removes clients and changes no list, no policy and
 no metadata is taken when every client in it is allowed (`mimihubd/src/list_leaves.rs`). Beside its clients it may
 carry the `did_webvh_heads` record (DIV-24), held to the group rules: a did_webvh member's Add raises the record to the
-head that authorizes the device it adds. A Commit that carries the record and no client change (a member raising its
-recorded head with no device added or removed, as a log rotation would) is still refused as carrying no change: no
-client this hub serves sends one, since the clients raise the record only from the tree a Commit's own adds and
-removes leave. A client that rotates a member's log in a room, with no device change, would need it taken.
+head that authorizes the device it adds. A Commit that adds and removes no client and changes no list, policy or
+metadata is taken too, as the committer renewing its own path: "A member of the group MAY send a Commit that
+references no proposals at all … Such a Commit resets the sender's leaf and the nodes along its direct path, and
+provides forward secrecy and post-compromise security with regard to the sender of the Commit" (RFC 9420 §12.4). It
+may carry Updates this hub held, or the record, as a did_webvh member's log move: the member's new credential in its
+update path and the record raised to the new head, with no device added or removed. The renewed leaf is held to the
+successor rule (`mimihubd/src/list_leaves.rs`), and in a room with a did_webvh leaf or the record, to the group
+rules. A room whose tree the hub does not keep refuses such a Commit as carrying no change, since nothing there names
+its committer.
 
 - an added client of a user listed before the Commit is the committer's own user's, and that user's role holds
   `canAddOwnClient` (refused `not-own-client` or `no-add-own-client`); a client of a user the same Commit lists is

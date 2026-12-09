@@ -672,9 +672,9 @@ fn a_did_webvh_member_adds_its_own_device_with_its_raised_head_through_update() 
 /// Bob, a did_webvh member, moves his log on (a new entry: here it adds a key for a device not yet in the room) and
 /// commits it alone: his new credential in his update path and the record raised to its head, no client added or
 /// removed and no participant-list change (§Updating a Credential). It is held to the group rules like any other Commit:
-/// the record raised without the credential that names it is refused by them (Record matches). A Commit with no change at all is still
-/// refused. Revert check: take only Commits that change a list or a client, and the log move is refused as carrying no
-/// change.
+/// the record raised without the credential that names it is refused by them (Record matches). Alice's Commit with no
+/// proposal at all, renewing only her own path (RFC 9420 §12.4), is taken too. Revert check: take only Commits that
+/// change a list or a client, and the log move and Alice's renewal are refused as carrying no change.
 #[test]
 fn a_did_webvh_members_log_move_alone_is_taken() {
     let mut room = own_device_room();
@@ -711,10 +711,53 @@ fn a_did_webvh_members_log_move_alone_is_taken() {
 
     let mut room = own_device_room();
     let (bytes, _, _) = commit(&mut room.alices, &room.alice, Change::default());
-    let refused = room.apply(&bytes);
+    let taken = room.apply(&bytes);
     assert!(
-        matches!(&refused, Err(UpdateRefusal::Invalid(why)) if why.contains("carries no participant-list")),
-        "PLANT-NO-CHANGE-REFUSED: a Commit with no change was taken: {refused:?}"
+        taken.is_ok(),
+        "PLANT-DIDWEBVH-KEY-ROTATION: a did_webvh member's Commit renewing only its own path was refused: {taken:?}"
+    );
+    assert_eq!(room.members(), 2);
+}
+
+/// Alice renews her own path with no proposal, but signs her new leaf with a key her log does not authorize: her
+/// credential is unchanged, so the leaf is a successor of hers, and the group rules refuse it, reading the tree's leaves
+/// before anything else (a leaf's log must authorize its key). Revert check: skip the group rules on a tracked Commit,
+/// and the unauthorized key is taken.
+#[test]
+fn a_did_webvh_members_renewal_to_a_key_its_log_does_not_authorize_is_refused() {
+    use openmls::prelude::tls_codec::Serialize as _;
+    use openmls::prelude::{CredentialWithKey, NewSignerBundle};
+    use openmls_traits::OpenMlsProvider as _;
+    let mut room = own_device_room();
+    let stranger = Member::new(ALICE);
+    let unauthorized = CredentialWithKey {
+        credential: room.alice.credential.credential.clone(),
+        signature_key: stranger.credential.signature_key.clone(),
+    };
+    let (bytes, _, _) = room
+        .alices
+        .commit_builder()
+        .force_self_update(true)
+        .load_psks(room.alice.provider.storage())
+        .unwrap()
+        .build_with_new_signer(
+            room.alice.provider.rand(),
+            room.alice.provider.crypto(),
+            &room.alice.signer,
+            NewSignerBundle {
+                signer: &stranger.signer,
+                credential_with_key: unauthorized,
+            },
+            |_| true,
+        )
+        .unwrap()
+        .stage_commit(&room.alice.provider)
+        .unwrap()
+        .into_contents();
+    let refused = room.apply(&bytes.tls_serialize_detached().unwrap());
+    assert!(
+        matches!(&refused, Err(UpdateRefusal::Invalid(why)) if *why == "a did_webvh leaf's log does not verify or authorize its key"),
+        "PLANT-DIDWEBVH-KEY-ROTATION-UNAUTHORIZED: a renewal to a key the log does not authorize was taken: {refused:?}"
     );
 }
 

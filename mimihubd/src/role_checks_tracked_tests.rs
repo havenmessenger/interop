@@ -528,3 +528,6 @@ fn a_policy_change_needs_its_capability() {
 
 #[path = "own_client_commit_tests.rs"]
 mod own_clients;
+
+#[path = "key_rotation_commit_tests.rs"]
+mod key_rotation;

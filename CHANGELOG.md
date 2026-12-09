@@ -6,6 +6,12 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: a room whose tree the hub keeps takes a member's Commit that references no proposals and renews only its
+  own path (RFC 9420 §12.4: forward secrecy and post-compromise security for its sender), as it already took one
+  carrying the `did_webvh_heads` record. Any Commit that adds and removes no client and changes no list, policy or
+  metadata is now taken in such a room, held to the successor rule on the renewed leaf and the group rules; before, one
+  with neither held Updates nor the record was refused as carrying no change. A room whose tree the hub does not keep
+  still refuses it.
 - mimihubd: a room whose tree the hub keeps takes a did_webvh member's log move: a Commit whose one change is the
   `did_webvh_heads` record, beside the committer's own update path or held Updates, with no client added or removed
   and no list, policy or metadata change. It is held to the group rules (`check_commit`) and the successor rule on
