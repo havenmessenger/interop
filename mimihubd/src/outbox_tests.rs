@@ -24,6 +24,16 @@ async fn peer(
     pki: &Pki,
     statuses: Vec<(&'static str, &'static str)>,
 ) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
+    peer_listing(pki, &[("notify", "roomId")], statuses).await
+}
+
+/// [`peer`], with a directory listing each of `endpoints` (name, template variable) at `/v1/<name>/{<variable>}`, and
+/// answering each post to any of them with the next of `statuses`.
+async fn peer_listing(
+    pki: &Pki,
+    endpoints: &'static [(&'static str, &'static str)],
+    statuses: Vec<(&'static str, &'static str)>,
+) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
     let port = Arc::new(Mutex::new(0u16));
     let count = Arc::new(Mutex::new(0usize));
     let port_for_server = port.clone();
@@ -33,7 +43,13 @@ async fn peer(
             .starts_with("GET /.well-known/mimi-protocol-directory ")
         {
             let port = *port_for_server.lock().unwrap();
-            let body = format!(r#"{{"notify": "https://{PEER}:{port}/v1/notify/{{roomId}}"}}"#);
+            let listed: Vec<String> = endpoints
+                .iter()
+                .map(|(name, variable)| {
+                    format!(r#""{name}": "https://{PEER}:{port}/v1/{name}/{{{variable}}}""#)
+                })
+                .collect();
+            let body = format!("{{{}}}", listed.join(", "));
             return answer(
                 "200 OK",
                 "content-type: application/json\r\n",
@@ -276,4 +292,103 @@ fn retry_after_is_seconds_or_a_date() {
             && !refused_for_good(503)
             && !refused_for_good(302)
     );
+}
+
+const CONSENT_AND_NOTIFY: &[(&str, &str)] =
+    &[("notify", "roomId"), ("updateConsent", "requesterDomain")];
+
+/// A consent row goes to the directory's `updateConsent` with the provider's domain in the path, and the `202` a consent
+/// route answers delivers it; the same `202` to a fan-out is not a delivery, since `notify` answers `201`. Revert
+/// check: deliver consent rows only on `201`, and the `202` is retried forever.
+#[tokio::test]
+async fn a_202_delivers_a_consent_row_but_not_a_fan_out() {
+    let pki = Pki::new();
+    let (addr, seen) = peer_listing(&pki, CONSENT_AND_NOTIFY, vec![("202 Accepted", "")]).await;
+    let provider = hub();
+    provider
+        .lock()
+        .unwrap()
+        .store
+        .enqueue_consent("updateConsent", "requesterDomain", PEER, PEER, b"entry", 0)
+        .unwrap();
+    let worker = worker(provider.clone(), &pki, addr, loopback_allowed());
+    let row = head(&provider).unwrap();
+    assert_eq!(
+        worker.attempt_and_settle(&row).await,
+        Attempt::Delivered,
+        "PLANT-OUTBOX-CONSENT-202: a consent route's 202 did not deliver the row"
+    );
+    assert!(head(&provider).is_none());
+    let post = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| s.head.starts_with("POST "))
+        .unwrap()
+        .clone();
+    assert!(
+        post.head
+            .starts_with(&format!("POST /v1/updateConsent/{PEER} HTTP/1.1\r\n")),
+        "{}",
+        post.head
+    );
+    assert_eq!(post.body, b"entry");
+
+    provider
+        .lock()
+        .unwrap()
+        .store
+        .enqueue_fanout(ROOM, PEER, b"one", 0)
+        .unwrap();
+    let row = head(&provider).unwrap();
+    assert_eq!(
+        worker.attempt_and_settle(&row).await,
+        Attempt::Failed {
+            why: "answered 202".into(),
+            retry_after_ms: None
+        },
+        "a notify's 202 is not its 201"
+    );
+    assert_eq!(head(&provider).unwrap().attempts, 1);
+}
+
+/// A provider whose directory lists no `updateConsent` does not take one: the row is dropped at once, nothing is posted,
+/// and the queue behind it moves on. Revert check: treat the missing endpoint as a failed attempt, and the row is kept
+/// and retried for ever.
+#[tokio::test]
+async fn a_directory_without_the_endpoint_drops_the_row() {
+    let pki = Pki::new();
+    let (addr, seen) = peer(&pki, vec![("202 Accepted", "")]).await;
+    let provider = hub();
+    for body in [b"one", b"two"] {
+        provider
+            .lock()
+            .unwrap()
+            .store
+            .enqueue_consent("updateConsent", "requesterDomain", PEER, PEER, body, 0)
+            .unwrap();
+    }
+    let worker = worker(provider.clone(), &pki, addr, loopback_allowed());
+    let row = head(&provider).unwrap();
+    assert_eq!(
+        worker.attempt_and_settle(&row).await,
+        Attempt::NoEndpoint("updateConsent".into()),
+        "PLANT-OUTBOX-NO-ENDPOINT: a directory without the endpoint was not final"
+    );
+    assert_eq!(
+        head(&provider).map(|row| row.body),
+        Some(b"two".to_vec()),
+        "a row for an endpoint the directory does not list was kept"
+    );
+    assert!(notified_bodies(&seen).is_empty(), "nothing is posted");
+}
+
+#[test]
+fn notify_is_delivered_on_201_and_a_consent_route_on_any_2xx() {
+    assert!(delivered("notify", 201));
+    assert!(!delivered("notify", 200) && !delivered("notify", 202));
+    for endpoint in ["updateConsent", "requestConsent"] {
+        assert!(delivered(endpoint, 200) && delivered(endpoint, 201) && delivered(endpoint, 202));
+        assert!(!delivered(endpoint, 302) && !delivered(endpoint, 503));
+    }
 }

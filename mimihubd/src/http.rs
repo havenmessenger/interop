@@ -1232,6 +1232,9 @@ mod consent_cancel_tests;
 mod wire_tests;
 
 #[cfg(test)]
+#[path = "http_client_lane_consent_retry_tests.rs"]
+mod client_lane_consent_retry_tests;
+#[cfg(test)]
 #[path = "http_client_lane_consent_tests.rs"]
 mod client_lane_consent_tests;
 #[cfg(test)]

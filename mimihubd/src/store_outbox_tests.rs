@@ -87,3 +87,110 @@ fn the_operator_sees_and_drops_a_queue() {
     assert_eq!(store.outbox_queues().unwrap().len(), 1);
     assert_eq!(store.next_outbox_due_ms().unwrap(), Some(30));
 }
+
+/// A consent row keeps the endpoint, variable and value it was queued with, unaltered, and forms its own queue beside a
+/// room's fan-out to the same provider; a fan-out row reads as `notify` with `roomId`. Revert check: read every row as
+/// a fan-out, and the consent row goes to `notify`.
+#[test]
+fn a_consent_row_keeps_its_endpoint_and_its_own_queue() {
+    let store = SqliteStore::in_memory().unwrap();
+    let fanout = store.enqueue_fanout(ROOM, "a.example", b"f1", 10).unwrap();
+    let consent = store
+        .enqueue_consent(
+            "updateConsent",
+            "requesterDomain",
+            "a.example",
+            "A.example.",
+            b"c1",
+            11,
+        )
+        .unwrap();
+    let heads = store.due_outbox_heads(100, &[]).unwrap();
+    assert_eq!(
+        heads.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [fanout, consent],
+        "the consent row waits behind a room's fan-out"
+    );
+    assert_eq!(
+        (heads[0].endpoint.as_str(), heads[0].variable.as_str()),
+        ("notify", "roomId")
+    );
+    assert_eq!(
+        (
+            heads[1].endpoint.as_str(),
+            heads[1].variable.as_str(),
+            heads[1].room_uri.as_str(),
+            heads[1].domain.as_str(),
+            heads[1].body.as_slice()
+        ),
+        (
+            "updateConsent",
+            "requesterDomain",
+            "a.example",
+            "a.example",
+            &b"c1"[..]
+        ),
+        "PLANT-OUTBOX-CONSENT-ROW: the consent row lost its endpoint"
+    );
+}
+
+/// The outbox table as the release before `endpoint` and `variable` created it.
+const OLD_OUTBOX: &str = "
+CREATE TABLE IF NOT EXISTS outbox (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_uri        TEXT NOT NULL,
+    domain          TEXT NOT NULL,
+    body            BLOB NOT NULL,
+    enqueued_at_ms  INTEGER NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_ms INTEGER NOT NULL,
+    last_outcome    TEXT
+);
+CREATE INDEX IF NOT EXISTS outbox_queue ON outbox (room_uri, domain, id);";
+
+/// A store the release before the columns made, with a fan-out queued, opens migrated: the old row reads as a fan-out
+/// to `notify` with `roomId`, attempts and all, and a consent row can be queued beside it. Revert check: leave out the
+/// columns' migration, and the open's read of the old row fails.
+#[test]
+fn an_outbox_queued_before_the_columns_reads_as_fan_out() {
+    let path =
+        std::env::temp_dir().join(format!("mimihubd-outbox-columns-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let path = path.to_str().unwrap().to_string();
+    {
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(OLD_OUTBOX).unwrap();
+        old.execute(
+            "INSERT INTO outbox (room_uri, domain, body, enqueued_at_ms, attempts, next_attempt_ms) \
+             VALUES (?1, 'a.example', x'6f6c64', 5, 2, 7)",
+            [ROOM],
+        )
+        .unwrap();
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    let heads = store.due_outbox_heads(100, &[]).unwrap();
+    assert_eq!(heads.len(), 1);
+    assert_eq!(
+        (
+            heads[0].endpoint.as_str(),
+            heads[0].variable.as_str(),
+            heads[0].room_uri.as_str(),
+            heads[0].body.as_slice(),
+            heads[0].attempts
+        ),
+        ("notify", "roomId", ROOM, &b"old"[..], 2)
+    );
+    store
+        .enqueue_consent(
+            "requestConsent",
+            "targetDomain",
+            "b.example",
+            "b.example",
+            b"c",
+            8,
+        )
+        .unwrap();
+    assert_eq!(store.due_outbox_heads(100, &[]).unwrap().len(), 2);
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}

@@ -346,3 +346,98 @@ async fn the_operator_records_no_decision_for_a_user_the_policy_does_not_list() 
         "the peer listener has no operator route"
     );
 }
+
+fn decision(operation: u8, requester: &str) -> String {
+    format!(r#"{{"operation":{operation},"requester_uri":"{requester}","target_uri":"{ALICE}"}}"#)
+}
+
+async fn operator_decides(shared: &SharedProvider, operation: u8, requester: &str) -> StatusCode {
+    send(
+        build_admin_router(shared.clone()),
+        Method::POST,
+        "/mimi/v1/operator/consent",
+        Some(&decision(operation, requester)),
+    )
+    .await
+}
+
+fn queued(shared: &SharedProvider) -> Vec<crate::store::OutboxRow> {
+    shared
+        .lock()
+        .unwrap()
+        .store
+        .due_outbox_heads(u64::MAX, &[])
+        .unwrap()
+}
+
+/// A grant the operator records for a test user, for a requester of another provider, is queued in the outbox as an
+/// `updateConsent` to the requester's provider, carrying the decision as the TLS ConsentEntry, as a lane grant is.
+/// Revert check: record the operator's grant without queueing it, and the requester's provider never learns of it.
+#[tokio::test]
+async fn the_operators_grant_is_queued_for_the_requesters_provider() {
+    use mimi_core::consent::ConsentOperation;
+    let shared = hub_with_test_user();
+    assert_eq!(operator_grant(&shared, ALICE).await, StatusCode::NO_CONTENT);
+    let rows = queued(&shared);
+    assert_eq!(
+        rows.len(),
+        1,
+        "PLANT-OPERATOR-CONSENT-QUEUED: the operator's grant was not queued for the requester's provider"
+    );
+    assert_eq!(
+        (
+            rows[0].endpoint.as_str(),
+            rows[0].variable.as_str(),
+            rows[0].room_uri.as_str(),
+            rows[0].domain.as_str()
+        ),
+        (
+            "updateConsent",
+            "requesterDomain",
+            "mimid.example",
+            "mimid.example"
+        )
+    );
+    let entry = mimi_core::protocol_wire::decode_consent_entry(&rows[0].body, &[0x0001]).unwrap();
+    assert_eq!(entry.operation, ConsentOperation::Grant);
+    assert_eq!(
+        (entry.requester_uri.as_str(), entry.target_uri.as_str()),
+        (PEER_USER, ALICE)
+    );
+}
+
+/// A grant for a requester of this provider queues nothing (the decision is already here), and a revoke for one of
+/// another provider queues nothing unless the policy's `consent_revoke_notifies` says so (§8). Revert check: queue
+/// every decision, and the local grant and the default revoke are queued.
+#[tokio::test]
+async fn the_operator_queues_no_local_decision_and_a_revoke_only_on_the_setting() {
+    let shared = hub_with_test_user();
+    let bob = "mimi://mimi.havenmessenger.com/u/bob";
+    assert_eq!(
+        operator_decides(&shared, 2, bob).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(queued(&shared).is_empty(), "Bob is here: nothing to send");
+    assert_eq!(
+        operator_decides(&shared, 3, PEER_USER).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        queued(&shared).is_empty(),
+        "PLANT-OPERATOR-CONSENT-REVOKE: a revoke was queued by default"
+    );
+
+    let notifies = hub_with_test_user();
+    notifies.lock().unwrap().policy.consent_revoke_notifies = true;
+    assert_eq!(
+        operator_decides(&notifies, 3, PEER_USER).await,
+        StatusCode::NO_CONTENT
+    );
+    let rows = queued(&notifies);
+    assert_eq!(rows.len(), 1, "the revoke is queued on the setting");
+    let entry = mimi_core::protocol_wire::decode_consent_entry(&rows[0].body, &[0x0001]).unwrap();
+    assert_eq!(
+        entry.operation,
+        mimi_core::consent::ConsentOperation::Revoke
+    );
+}
