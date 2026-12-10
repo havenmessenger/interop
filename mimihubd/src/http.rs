@@ -1260,6 +1260,9 @@ mod client_lane_rooms_tests;
 #[cfg(test)]
 #[path = "http_client_lane_welcome_tree_tests.rs"]
 mod client_lane_welcome_tree_tests;
+#[cfg(test)]
+#[path = "http_fleet_requester_tests.rs"]
+mod fleet_requester_tests;
 
 #[cfg(test)]
 #[path = "http_client_lane_tests.rs"]
