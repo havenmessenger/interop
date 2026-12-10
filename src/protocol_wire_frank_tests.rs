@@ -65,3 +65,37 @@ fn a_frank_cut_short_or_followed_by_more_is_refused() {
         Err(WireError::Trailing { .. })
     ));
 }
+
+/// The frank of an accepted answer is handed out as the bytes the hub sent, which encode the Frank read from them;
+/// an answer with no frank, or a refusal, has none; an answer that does not decode is refused. Revert check: hand out
+/// the presence tag with the frank, or a re-encoded copy of a frank that does not round-trip, and this fails.
+#[test]
+fn the_frank_of_an_answer_is_its_bytes_as_sent() {
+    let bytes = SubmitMessageResponse::Accepted {
+        accepted_timestamp: 7,
+        frank: Some(frank()),
+    }
+    .encode();
+    let mut want = Vec::new();
+    frank().encode(&mut want).unwrap();
+    assert_eq!(
+        SubmitMessageResponse::frank_bytes(&bytes).unwrap(),
+        Some(want.as_slice()),
+        "PLANT-FRANK-BYTES"
+    );
+    assert_eq!(
+        SubmitMessageResponse::frank_bytes(&bytes).unwrap(),
+        Some(&bytes[bytes.len() - want.len()..])
+    );
+    let plain = SubmitMessageResponse::Accepted {
+        accepted_timestamp: 7,
+        frank: None,
+    }
+    .encode();
+    assert_eq!(SubmitMessageResponse::frank_bytes(&plain).unwrap(), None);
+    assert_eq!(
+        SubmitMessageResponse::frank_bytes(&SubmitMessageResponse::NotAllowed.encode()).unwrap(),
+        None
+    );
+    assert!(SubmitMessageResponse::frank_bytes(&bytes[..bytes.len() - 1]).is_err());
+}

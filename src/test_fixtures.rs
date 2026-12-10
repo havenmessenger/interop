@@ -178,3 +178,27 @@ pub(crate) fn grease_key_package() -> Vec<u8> {
         .tls_serialize_detached()
         .unwrap()
 }
+
+/// An application message as an MLSMessage: a PrivateMessage from a pinned-suite group of one, carrying `text`.
+#[cfg(feature = "test-helpers")]
+pub(crate) fn application_message(text: &[u8]) -> Vec<u8> {
+    let provider = OpenMlsRustCrypto::default();
+    let (private_key, public_key) = provider
+        .crypto()
+        .signature_key_gen(SignatureScheme::ED25519)
+        .unwrap();
+    let signer = Ed25519Signer { key: private_key };
+    let credential = CredentialWithKey {
+        credential: BasicCredential::new(b"alice".to_vec()).into(),
+        signature_key: SignaturePublicKey::from(public_key),
+    };
+    let config = MlsGroupCreateConfig::builder()
+        .ciphersuite(Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519)
+        .build();
+    let mut group = MlsGroup::new(&provider, &signer, &config, credential).unwrap();
+    group
+        .create_message(&provider, &signer, text)
+        .unwrap()
+        .tls_serialize_detached()
+        .unwrap()
+}

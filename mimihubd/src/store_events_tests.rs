@@ -240,14 +240,30 @@ fn the_cursor_survives_a_reopen() {
 #[test]
 fn the_hub_writes_no_unrecognised_event() {
     let store = stream();
-    let refused = store.append_events(EventKind::Unrecognised, ALICE, None, &[b"x"], None, 1);
+    let refused = store.append_events(
+        EventKind::Unrecognised,
+        ALICE,
+        None,
+        &[b"x"],
+        None,
+        HubAcceptance::default(),
+        1,
+    );
     assert!(
         refused.is_err_and(|e| e.to_string().contains("kind it does not know")),
         "PLANT-EVENTKIND-HUB-REFUSES"
     );
     assert!(seqs(&store, 0).is_empty());
     store
-        .append_events(EventKind::Message, ALICE, None, &[b"m"], None, 1)
+        .append_events(
+            EventKind::Message,
+            ALICE,
+            None,
+            &[b"m"],
+            None,
+            HubAcceptance::default(),
+            1,
+        )
         .unwrap();
     assert_eq!(
         seqs(&store, 0),

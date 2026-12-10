@@ -138,6 +138,10 @@ async fn a_message_for_a_room_on_another_hub_is_posted_there_as_the_user() {
         Some(PEER_ACCEPTED_AT),
         "PLANT-LANE-RELAY-ACCEPTED-AT: the room's hub's acceptance time is not the lane's answer"
     );
+    assert!(
+        answer.get("frank").is_none(),
+        "a hub that franks nothing gives no frank: {answer}"
+    );
     let seen = seen.lock().unwrap();
     let posts = posted(&seen, "submitMessage");
     assert_eq!(posts.len(), 1, "one post to the room's hub");
@@ -280,8 +284,9 @@ async fn consent_sent_to_another_provider_is_taken_on_its_202() {
     );
 }
 
-/// A message into a room on a hub that franks: the hub answers success with a Frank, and the lane's answer is success,
-/// as for a hub that does not frank. Revert check: refuse a success that carries a frank, and the lane answers 502.
+/// A message into a room on a hub that franks: the hub answers success with a Frank, and the lane's answer is success
+/// with that Frank beside it, the bytes the hub sent. Revert check: refuse a success that carries a frank, and the lane
+/// answers 502; drop the frank, and the answer has none.
 #[tokio::test]
 async fn a_message_accepted_with_a_frank_is_answered_as_accepted() {
     let (l, seen) = lane_and_peer("relay-peer-frank").await;
@@ -295,6 +300,21 @@ async fn a_message_accepted_with_a_frank_is_answered_as_accepted() {
         status,
         StatusCode::OK,
         "PLANT-FRANK-RELAY: a franked success was not the lane's success: {answer}"
+    );
+    let mut sent = Vec::new();
+    mimi_core::protocol_wire::Frank {
+        server_frank: [0x22; 32],
+        franking_signature_ciphersuite: 0x0001,
+        franking_integrity_signature: b"the hub's signature".to_vec(),
+    }
+    .encode(&mut sent)
+    .unwrap();
+    assert_eq!(
+        answer["frank"]
+            .as_str()
+            .map(|frank| STANDARD.decode(frank).unwrap()),
+        Some(sent),
+        "PLANT-FRANK-RELAY-PASS: the room's hub's frank is not the lane's answer, byte for byte"
     );
     assert_eq!(posted(&seen.lock().unwrap(), "submitMessage").len(), 1);
 }

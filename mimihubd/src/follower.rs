@@ -5,8 +5,10 @@
 //! - **A Welcome** is queued for each user of this provider whose published KeyPackage it names (found by the
 //!   `KeyPackageRef` recorded when it was published), and makes that user a member of the room here.
 //! - **Anything else** (a Commit, proposals, an application message) is queued, as its MLSMessage, for every member of the
-//!   room here, in the order it arrives. When the room has none, the `notify` is refused (`no-local-member`) before
-//!   anything is recorded, so it is never accepted and delivered to nobody.
+//!   room here, in the order it arrives, with the FanoutMessage `timestamp` (when the room's hub accepted it) and, for
+//!   an application message, the `Frank` its tail carries. The Frank is kept as the bytes the room's hub sent and is
+//!   never decoded, verified or rebuilt here: the client verifies it. When the room has no member here, the `notify`
+//!   is refused (`no-local-member`) before anything is recorded, so it is never accepted and delivered to nobody.
 //!
 //! A `notify` whose body was already accepted from the hub is answered 201 and changes nothing (§5.5). So is one whose
 //! FanoutMessage, timestamp aside, was already delivered for the room, as the same message sent again in another body
@@ -19,6 +21,7 @@ use openmls::prelude::MlsMessageIn;
 use sha2::{Digest, Sha256};
 
 use crate::notify_source::VerifiedNotifySource;
+use crate::store::HubAcceptance;
 use crate::{NotifyOutcome, Provider};
 
 /// What a `notify` for a room on another hub came to.
@@ -88,10 +91,21 @@ impl Provider {
             }
             return Ok(FollowedDelivery::Delivered(users.len()));
         }
-        let message = message_of(&fanout.message_and_tail).unwrap_or(&fanout.message_and_tail);
+        // An application message is split into its MLSMessage and its Frank's bytes; anything else keeps no tail.
+        let (message, frank) = match fanout.application_parts() {
+            Ok(Some(parts)) => (parts.message, parts.frank),
+            _ => (
+                message_of(&fanout.message_and_tail).unwrap_or(&fanout.message_and_tail),
+                None,
+            ),
+        };
+        let acceptance = HubAcceptance {
+            accepted_ms: Some(fanout.timestamp),
+            frank,
+        };
         // A member whose queue refuses the message is skipped (and logged); the others still get it.
         let (queued, _skipped) =
-            self.queue_for_members(&members, room_uri, &[message], now_unix)?;
+            self.queue_for_members(&members, room_uri, &[message], acceptance, now_unix)?;
         Ok(FollowedDelivery::Delivered(queued))
     }
 }

@@ -604,6 +604,18 @@ impl SubmitMessageResponse {
             }
         }
     }
+
+    /// The encoded `Frank` of an accepted answer, the bytes as the hub sent them (without the presence tag), when it
+    /// carries one. The whole answer is decoded first, so bytes that do not decode are refused. A hub that passes a
+    /// frank on to its client passes these, so the client verifies what the room's hub signed, never a rebuilt copy.
+    pub fn frank_bytes(bytes: &[u8]) -> Result<Option<&[u8]>, WireError> {
+        // The protocol, the code, `accepted_timestamp`, and the presence tag come before the Frank.
+        const FRANK_AT: usize = 1 + 1 + 8 + 1;
+        match Self::decode(bytes)? {
+            Self::Accepted { frank: Some(_), .. } => Ok(bytes.get(FRANK_AT..)),
+            _ => Ok(None),
+        }
+    }
 }
 
 fn read_u64(bytes: &[u8], what: &'static str) -> Result<u64, WireError> {
@@ -2152,48 +2164,11 @@ impl FanoutMessage {
             detail: "truncated".into(),
         })?;
         let protocol = PROTOCOL_MLS10;
-        // Confirm `message` parses as a real MLS envelope, and find where it ends. `MlsMessageIn::tls_deserialize` can
-        // PANIC (not just Err) on certain malformed nested-length-prefix input -- the same tls_codec-internal panic risk
-        // as the other peer-controlled MLSMessage sites in this file. catch_unwind turns a hostile/malformed `message`
-        // into a decode error instead of an unhandled panic in the request task.
-        //
-        // A Commit or proposal carrying AppDataUpdates (how a protocol-07 room changes its participant list and policy) is
-        // read as its rewritten copy, which the pinned openmls can read (`commit_wire::normalize_app_data_updates`); its
-        // length in the bytes sent is the copy's less the rewrite's difference, and the bytes kept are the ones sent.
-        let normalized = crate::commit_wire::normalize_app_data_updates(rest)
-            .ok()
-            .flatten();
-        let (checked, delta) = normalized.as_ref().map_or((rest, 0), |normalized| {
-            (normalized.bytes.as_slice(), normalized.delta)
-        });
-        let (parsed, read) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut c: &[u8] = checked;
-            MlsMessageIn::tls_deserialize(&mut c).map(|message| (message, checked.len() - c.len()))
-        }))
-        .map_err(|_| WireError::Codec {
-            what: "message",
-            detail: "malformed MLSMessage (decoder panicked)".into(),
-        })?
-        .map_err(|e| WireError::MlsMessage(format!("{e:?}")))?;
-        let message_len = isize::try_from(read)
-            .ok()
-            .and_then(|read| usize::try_from(read - delta).ok())
-            .filter(|len| *len <= rest.len())
-            .ok_or_else(|| WireError::Codec {
-                what: "message",
-                detail: "its length does not fit the body".into(),
-            })?;
+        let (message_len, kind) = message_split(rest)?;
         let tail = &rest[message_len..];
-        let tail_len = match parsed.extract() {
-            MlsMessageBodyIn::Welcome(_) => ratchet_tree_option_len(tail)?,
-            MlsMessageBodyIn::PublicMessage(message) => content_tail_len(message.content_type(), tail)?,
-            MlsMessageBodyIn::PrivateMessage(message) => content_tail_len(message.content_type(), tail)?,
-            _ => {
-                return Err(WireError::Codec {
-                    what: "message",
-                    detail: "a FanoutMessage carries an application message, a proposal, a commit or a Welcome".into(),
-                })
-            }
+        let tail_len = match kind {
+            MessageKind::Welcome => ratchet_tree_option_len(tail)?,
+            MessageKind::Content(content_type) => content_tail_len(content_type, tail)?,
         };
         let used = message_len + tail_len;
         Ok((
@@ -2205,6 +2180,91 @@ impl FanoutMessage {
             8 + used,
         ))
     }
+
+    /// An application message's MLSMessage and the encoded `Frank` its tail carries, as the hub that accepted it sent
+    /// them (§5.5: `optional Frank frank`, without its presence tag). `None` when this FanoutMessage carries a Commit, a
+    /// proposal or a Welcome. The Frank's bytes are returned as they are, never decoded or rebuilt: a hub passes them
+    /// to its clients, which verify them.
+    pub fn application_parts(&self) -> Result<Option<ApplicationParts<'_>>, WireError> {
+        let (message_len, kind) = message_split(&self.message_and_tail)?;
+        if kind != MessageKind::Content(ContentType::Application) {
+            return Ok(None);
+        }
+        let (message, tail) = self.message_and_tail.split_at(message_len);
+        let tail_len = optional_frank_len(tail)?;
+        if tail_len != tail.len() {
+            return Err(WireError::Trailing {
+                what: "FanoutMessage",
+                n: tail.len() - tail_len,
+            });
+        }
+        Ok(Some(ApplicationParts {
+            message,
+            frank: (tail_len > 1).then(|| &tail[1..]),
+        }))
+    }
+}
+
+/// An application message's FanoutMessage taken apart ([`FanoutMessage::application_parts`]): its MLSMessage, and the
+/// encoded `Frank` the accepting hub sent with it, when it sent one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApplicationParts<'a> {
+    pub message: &'a [u8],
+    pub frank: Option<&'a [u8]>,
+}
+
+/// What a FanoutMessage's MLSMessage is, which selects its tail (§5.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessageKind {
+    Welcome,
+    Content(ContentType),
+}
+
+/// Where the MLSMessage at the start of `rest` ends, and what it is.
+fn message_split(rest: &[u8]) -> Result<(usize, MessageKind), WireError> {
+    // Confirm `message` parses as a real MLS envelope, and find where it ends. `MlsMessageIn::tls_deserialize` can
+    // PANIC (not just Err) on certain malformed nested-length-prefix input -- the same tls_codec-internal panic risk
+    // as the other peer-controlled MLSMessage sites in this file. catch_unwind turns a hostile/malformed `message`
+    // into a decode error instead of an unhandled panic in the request task.
+    //
+    // A Commit or proposal carrying AppDataUpdates (how a protocol-07 room changes its participant list and policy) is
+    // read as its rewritten copy, which the pinned openmls can read (`commit_wire::normalize_app_data_updates`); its
+    // length in the bytes sent is the copy's less the rewrite's difference, and the bytes kept are the ones sent.
+    let normalized = crate::commit_wire::normalize_app_data_updates(rest)
+        .ok()
+        .flatten();
+    let (checked, delta) = normalized.as_ref().map_or((rest, 0), |normalized| {
+        (normalized.bytes.as_slice(), normalized.delta)
+    });
+    let (parsed, read) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut c: &[u8] = checked;
+        MlsMessageIn::tls_deserialize(&mut c).map(|message| (message, checked.len() - c.len()))
+    }))
+    .map_err(|_| WireError::Codec {
+        what: "message",
+        detail: "malformed MLSMessage (decoder panicked)".into(),
+    })?
+    .map_err(|e| WireError::MlsMessage(format!("{e:?}")))?;
+    let message_len = isize::try_from(read)
+        .ok()
+        .and_then(|read| usize::try_from(read - delta).ok())
+        .filter(|len| *len <= rest.len())
+        .ok_or_else(|| WireError::Codec {
+            what: "message",
+            detail: "its length does not fit the body".into(),
+        })?;
+    let kind = match parsed.extract() {
+        MlsMessageBodyIn::Welcome(_) => MessageKind::Welcome,
+        MlsMessageBodyIn::PublicMessage(message) => MessageKind::Content(message.content_type()),
+        MlsMessageBodyIn::PrivateMessage(message) => MessageKind::Content(message.content_type()),
+        _ => return Err(WireError::Codec {
+            what: "message",
+            detail:
+                "a FanoutMessage carries an application message, a proposal, a commit or a Welcome"
+                    .into(),
+        }),
+    };
+    Ok((message_len, kind))
 }
 
 /// The length of a variable-length vector (`<V>`) at the start of `bytes`, its length prefix included.

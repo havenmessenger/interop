@@ -149,3 +149,63 @@ fn an_optional_frank_is_sized_by_its_fields() {
     assert!(optional_frank_len(&[2]).is_err());
     assert!(optional_frank_len(&[]).is_err());
 }
+
+fn franked(timestamp: u64, message: &[u8], frank: &[u8]) -> FanoutMessage {
+    FanoutMessage {
+        protocol: PROTOCOL_MLS10,
+        timestamp,
+        message_and_tail: [message, &[1], frank].concat(),
+    }
+}
+
+/// An application message's parts are its MLSMessage and the encoded Frank as sent, with no presence
+/// tag; one without a frank has none. Revert check: return the tag with the frank, or drop the frank, and this fails.
+#[test]
+fn an_application_message_splits_into_its_message_and_frank_bytes() {
+    let message = crate::test_fixtures::application_message(b"hello");
+    let frank = [&[0x5A; 32][..], &[0x00, 0x01], &[4], b"sig!"].concat();
+    let fanout = franked(7, &message, &frank);
+    let read = FanoutMessage::decode(&fanout.encode().unwrap()).unwrap();
+    assert_eq!(
+        read.application_parts().unwrap(),
+        Some(ApplicationParts {
+            message: &message,
+            frank: Some(&frank)
+        }),
+        "PLANT-FRANK-SPLIT"
+    );
+    let plain = FanoutMessage::application(7, &message);
+    assert_eq!(
+        plain.application_parts().unwrap(),
+        Some(ApplicationParts {
+            message: &message,
+            frank: None
+        })
+    );
+}
+
+/// A Commit, a proposal or a Welcome has no application parts.
+#[test]
+fn only_an_application_message_has_application_parts() {
+    for fanout in three_fanouts() {
+        assert_eq!(fanout.application_parts().unwrap(), None, "{fanout:?}");
+    }
+}
+
+/// A frank tag that is neither 0 nor 1, a frank cut short, or bytes after the frank are refused.
+#[test]
+fn a_malformed_frank_tail_has_no_parts() {
+    let message = crate::test_fixtures::application_message(b"hello");
+    let frank = [&[0x5A; 32][..], &[0x00, 0x01], &[4], b"sig!"].concat();
+    let bad_tag = FanoutMessage {
+        protocol: PROTOCOL_MLS10,
+        timestamp: 7,
+        message_and_tail: [&message[..], &[2]].concat(),
+    };
+    let cut = franked(7, &message, &frank[..frank.len() - 1]);
+    let more = franked(7, &message, &[&frank[..], b"x"].concat());
+    for fanout in [bad_tag, cut, more] {
+        assert!(fanout.application_parts().is_err(), "{fanout:?}");
+        assert!(FanoutMessage::decode(&fanout.encode().unwrap()).is_err());
+    }
+}

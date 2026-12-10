@@ -55,6 +55,14 @@ pub struct Event {
     pub consent: Option<ConsentChange>,
     /// When the hub took it, in Unix seconds.
     pub received_at: i64,
+    /// For a room message, when the room's hub accepted it, in milliseconds from the UNIX epoch (protocol-07 §5.5, the
+    /// FanoutMessage `timestamp`). Left out when the hub did not keep it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_timestamp: Option<u64>,
+    /// For an application message, the encoded `Frank` (protocol-07 §5.4) the room's hub sent with it, base64, the bytes
+    /// as sent: the client verifies it. Left out when none came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frank: Option<String>,
 }
 
 impl Event {

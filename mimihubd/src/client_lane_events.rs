@@ -47,6 +47,9 @@ impl From<EventRow> for WireEvent {
             bytes: row.bytes.map(|bytes| STANDARD.encode(bytes)),
             // A Welcome's tree, kept beside it (`queued_welcome.rs`).
             ratchet_tree_option: row.ratchet_tree_option.map(|tree| STANDARD.encode(tree)),
+            // What the room's hub said of a message when it accepted it, its frank as the bytes it sent.
+            accepted_timestamp: row.accepted_ms,
+            frank: row.frank.map(|frank| STANDARD.encode(frank)),
             consent: row.consent,
             received_at: row.received_at,
         }

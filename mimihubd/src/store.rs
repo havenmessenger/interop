@@ -346,6 +346,34 @@ pub struct QueuedItem {
     pub room: Option<String>,
     /// For a Welcome, the `RatchetTreeOption` it came with (`queued_welcome.rs`). None for a message.
     pub ratchet_tree_option: Option<Vec<u8>>,
+    /// For a room message, when the room's hub accepted it, in milliseconds from the UNIX epoch (its FanoutMessage
+    /// `timestamp`). None for a Welcome, and for a message queued before the hub kept it.
+    pub accepted_ms: Option<u64>,
+    /// For an application message, the encoded `Frank` the room's hub sent with it, as sent. None when it sent none.
+    pub frank: Option<Vec<u8>>,
+}
+
+/// What the hub that accepted a room message said of it, kept beside the message and handed to the client as it came.
+/// The hub never reads the frank: the client verifies it (protocol-07 §5.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HubAcceptance<'a> {
+    /// The accepting hub's time, in milliseconds from the UNIX epoch.
+    pub accepted_ms: Option<u64>,
+    /// The encoded `Frank` the accepting hub sent with an application message.
+    pub frank: Option<&'a [u8]>,
+}
+
+/// `accepted_ms` as stored. A FanoutMessage timestamp is any u64; SQLite keeps an i64, so the bits are kept as they
+/// are and read back the same way.
+#[allow(clippy::cast_possible_wrap)]
+pub(crate) fn accepted_ms_to_sql(ms: Option<u64>) -> Option<i64> {
+    ms.map(|ms| ms as i64)
+}
+
+/// `accepted_ms` as read back (see [`accepted_ms_to_sql`]).
+#[allow(clippy::cast_sign_loss)]
+pub(crate) fn accepted_ms_from_sql(ms: Option<i64>) -> Option<u64> {
+    ms.map(|ms| ms as u64)
 }
 
 pub const MAX_QUEUE_WELCOMES: i64 = 32; // pending welcomes per recipient
@@ -498,6 +526,12 @@ impl SqliteStore {
         // binary that does not read it still serves the Welcome alone. Rows queued before it have none.
         add_column(&tx, "welcomes", "ratchet_tree_option", "BLOB")?;
         add_column(&tx, "events", "ratchet_tree_option", "BLOB")?;
+        // messages and events gained `accepted_ms` and `frank`, what the room's hub said of a message when it accepted
+        // it. Rows queued before them have neither, and read as a message with no frank.
+        for table in ["messages", "events"] {
+            add_column(&tx, table, "accepted_ms", "INTEGER")?;
+            add_column(&tx, table, "frank", "BLOB")?;
+        }
         tx.commit()?;
         let report = crate::store_canonical::canonicalize_stored_uris(&conn)?;
         if report.rewritten > 0 || !report.left.is_empty() {
@@ -1414,12 +1448,21 @@ impl SqliteStore {
         cap: i64,
         now_unix: u64,
     ) -> anyhow::Result<()> {
-        self.enqueue_all(table, recipient, &[bytes], cap, now_unix, None, None)
+        self.enqueue_all(
+            table,
+            recipient,
+            &[bytes],
+            cap,
+            now_unix,
+            None,
+            None,
+            HubAcceptance::default(),
+        )
     }
 
     /// Queue `items` for `recipient`, all or none: when the queue has no room for every one of them, or one is out of
     /// bounds, nothing is queued and the refusal is a [`QueueRefused`]. Any other error is the store's own. `room` is
-    /// written only to the welcomes table, the one that has the column.
+    /// written only to the welcomes table, the one that has the column; `acceptance` only to the messages table.
     #[allow(clippy::too_many_arguments)]
     fn enqueue_all(
         &self,
@@ -1430,6 +1473,7 @@ impl SqliteStore {
         now_unix: u64,
         room: Option<&str>,
         ratchet_tree_option: Option<&[u8]>,
+        acceptance: HubAcceptance<'_>,
     ) -> anyhow::Result<()> {
         if self.events.is_some() {
             let kind = if table == "welcomes" {
@@ -1440,7 +1484,15 @@ impl SqliteStore {
             let Some(user) = self.event_user(recipient) else {
                 return Err(QueueRefused("recipient is not a user of this provider".into()).into());
             };
-            return self.append_events(kind, &user, room, items, ratchet_tree_option, now_unix);
+            return self.append_events(
+                kind,
+                &user,
+                room,
+                items,
+                ratchet_tree_option,
+                acceptance,
+                now_unix,
+            );
         }
         // Only the welcomes table keeps a room; a message's room reaches only the event stream.
         let room = if table == "welcomes" { room } else { None };
@@ -1476,8 +1528,16 @@ impl SqliteStore {
                 )?;
             } else {
                 tx.execute(
-                    &format!("INSERT INTO {table} (recipient, bytes, ts) VALUES (?1, ?2, ?3)"),
-                    params![recipient, bytes, now_unix as i64],
+                    &format!(
+                        "INSERT INTO {table} (recipient, bytes, ts, accepted_ms, frank) VALUES (?1, ?2, ?3, ?4, ?5)"
+                    ),
+                    params![
+                        recipient,
+                        bytes,
+                        now_unix as i64,
+                        accepted_ms_to_sql(acceptance.accepted_ms),
+                        acceptance.frank
+                    ],
                 )?;
             }
         }
@@ -1519,13 +1579,14 @@ impl SqliteStore {
             .map(|r| mimi_core::uri::canonical(r))
             .collect();
         let mut out = Vec::new();
-        // Only the welcomes table has a room and a tree option.
-        let (room, tree) = match kind {
-            QueueKind::Welcomes => ("room", "ratchet_tree_option"),
-            QueueKind::Messages => ("NULL", "NULL"),
+        // Only the welcomes table has a room and a tree option, and only the messages table what the room's hub said.
+        let (room, tree, accepted, frank) = match kind {
+            QueueKind::Welcomes => ("room", "ratchet_tree_option", "NULL", "NULL"),
+            QueueKind::Messages => ("NULL", "NULL", "accepted_ms", "frank"),
         };
         let mut statement = self.conn.prepare(&format!(
-            "SELECT id, bytes, ts, {room}, {tree} FROM {table} WHERE recipient IN (?1, ?2) AND id > ?3 ORDER BY id LIMIT ?4"
+            "SELECT id, bytes, ts, {room}, {tree}, {accepted}, {frank} FROM {table} \
+             WHERE recipient IN (?1, ?2) AND id > ?3 ORDER BY id LIMIT ?4"
         ))?;
         let first = names.first().map(String::as_str).unwrap_or("");
         let second = names.get(1).map(String::as_str).unwrap_or(first);
@@ -1543,6 +1604,8 @@ impl SqliteStore {
                     received_at: r.get(2)?,
                     room: r.get(3)?,
                     ratchet_tree_option: r.get(4)?,
+                    accepted_ms: accepted_ms_from_sql(r.get(5)?),
+                    frank: r.get(6)?,
                 })
             },
         )?;
@@ -1620,6 +1683,7 @@ impl SqliteStore {
             now_unix,
             room.as_deref(),
             ratchet_tree_option,
+            HubAcceptance::default(),
         )
     }
     pub fn fetch_welcome(&self, recipient: &str) -> anyhow::Result<Option<Vec<u8>>> {
@@ -1645,6 +1709,8 @@ impl SqliteStore {
                         received_at: r.get(2)?,
                         room: r.get(3)?,
                         ratchet_tree_option: r.get(4)?,
+                        accepted_ms: None,
+                        frank: None,
                     })
                 },
             )
@@ -1665,6 +1731,25 @@ impl SqliteStore {
         messages: &[&[u8]],
         now_unix: u64,
     ) -> anyhow::Result<()> {
+        self.enqueue_accepted_messages(
+            recipient,
+            room,
+            messages,
+            HubAcceptance::default(),
+            now_unix,
+        )
+    }
+
+    /// [`Self::enqueue_messages`], keeping with each message what the room's hub said when it accepted them: its time
+    /// and, for an application message, its frank, which the client lane passes on as they came.
+    pub fn enqueue_accepted_messages(
+        &self,
+        recipient: &str,
+        room: Option<&str>,
+        messages: &[&[u8]],
+        acceptance: HubAcceptance<'_>,
+        now_unix: u64,
+    ) -> anyhow::Result<()> {
         let room = room.map(mimi_core::uri::canonical);
         self.enqueue_all(
             "messages",
@@ -1674,6 +1759,7 @@ impl SqliteStore {
             now_unix,
             room.as_deref(),
             None,
+            acceptance,
         )
     }
 

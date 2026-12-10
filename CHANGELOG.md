@@ -6,6 +6,19 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: a room message reaches the lane user with what the room's hub said when it accepted it. `inboxFetch`'s
+  message items and the event stream's message events carry `accepted_timestamp`, the FanoutMessage `timestamp` in
+  milliseconds, and, for an application message a franking hub `notify`d, `frank`, the encoded `Frank` as that hub sent
+  it, base64. A `submitMessage` relayed to a room on another hub answers with that hub's `frank` too. Each is left out
+  when absent, so a client that does not read them sees the answers it saw before. The hub carries a Frank and never
+  interprets it, and still franks nothing of its own (DIVERGENCES DIV-9). The store's message queue and event stream gain
+  two nullable columns; rows queued before them read with neither.
+- mimi-core: `FanoutMessage::application_parts` splits an application message's FanoutMessage into its MLSMessage and
+  the encoded `Frank` its tail carries, and `SubmitMessageResponse::frank_bytes` gives an accepted answer's `Frank` as
+  sent. Neither decodes the Frank.
+- mimihubd-api: `Event` gains `accepted_timestamp` and `frank` (an API change for code that builds an `Event` field by
+  field).
+
 - mimihubd: a KeyPackage served for one room puts its user only in rooms the user's consent covers. Each KeyPackage
   served through keyMaterial is recorded with its requester and the room the request named. A Commit to a room this hub
   hosts that adds the client of one of its users is refused unless that user's consent covers the room now; a Welcome

@@ -105,6 +105,8 @@ fn a_welcome_event_carries_its_tree_beside_it() {
         room: Some(ROOM.into()),
         bytes: Some(welcome.clone()),
         ratchet_tree_option: tree,
+        accepted_ms: None,
+        frank: None,
         consent: None,
         received_at: 1,
     };

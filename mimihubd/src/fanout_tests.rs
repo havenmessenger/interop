@@ -99,6 +99,24 @@ fn an_application_message_reaches_everyone_but_its_sender() {
     assert!(p.fetch_message(ALICE).unwrap().is_none());
 }
 
+/// A local participant's copy of an application message carries the hub time the copies to other providers carry, and
+/// no frank: this hub franks nothing. Revert check: queue it without the time, and the local copy has none.
+#[test]
+fn a_local_copy_carries_the_fan_outs_time_and_no_frank() {
+    let p = hub_with(&[ALICE, DAVE, BOB]);
+    let report = p.fan_out_application(ROOM, ALICE, b"HELLO", 10).unwrap();
+    assert_eq!(queued(&p)[0].1.timestamp, report.timestamp);
+    let items = p
+        .store
+        .peek_queue(crate::store::QueueKind::Messages, &[DAVE], 0, 10)
+        .unwrap();
+    assert_eq!(
+        (items[0].accepted_ms, items[0].frank.as_ref()),
+        (Some(report.timestamp), None),
+        "PLANT-FRANK-HOSTED: the local copy does not carry the fan-out's time"
+    );
+}
+
 /// An accepted message is answered with the hub time the copy each provider gets carries, a time between the submit's
 /// start and end. Revert check: answer with a clock read of its own, and the answer is not the copies' time.
 #[test]

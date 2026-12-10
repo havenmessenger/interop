@@ -238,9 +238,14 @@ design), plus the receiver-side verification the draft describes. The implementa
 compute or verify `server_frank`; `SubmitMessageResponse` therefore omits `frank`, and `reportAbuse`
 rejects attached `AbusiveMessage` values rather than accepting them unverified.
 
-A frank another hub returns is read: when the lane relays a user's message to the hub of a room on another provider
-and that hub answers `success` with a `Frank`, the answer decodes, the frank is kept as sent and not verified, and the
-user is told the message was accepted.
+A frank another hub makes is carried to this hub's users, never interpreted. When the lane relays a user's message to
+the hub of a room on another provider and that hub answers `success` with a `Frank`, the user is told the message was
+accepted, and the answer carries that Frank (`submitMessage`'s `frank`). When a room's hub `notify`s an application
+message whose tail carries a `Frank`, the Frank is queued beside the message with the FanoutMessage `timestamp`, and the
+lane hands both to the user (`frank` and `accepted_timestamp` on `inboxFetch`'s items and on the event stream). In each
+case the Frank is the bytes the room's hub sent: this hub does not decode their meaning, verify them or rebuild them,
+and the client verifies them. This hub still franks nothing of its own: a message into a room it hosts is answered and
+fanned out with no frank.
 
 <a id="div-10"></a>
 
@@ -779,6 +784,10 @@ whose client-facing service authenticates its users and signs each request for o
 route or changes one: rooms, Commits, proposals and application messages it carries go through the same checks as on
 the provider path, with the user as the requester. A peer cannot reach it, and the operator's routes stay on their own
 loopback listener.
+
+A room message the lane hands its user carries what the room's hub said when it accepted it: `accepted_timestamp`, and
+for an application message from a hub that franks, that hub's `frank`, as it sent it (DIV-9). protocol-07 leaves how a
+provider hands these to its own client open; the lane passes them on as they came.
 
 A Welcome the lane hands its user names the room it joins (`inboxFetch`'s `room`), as the hub queued it: the room it fanned the Welcome out for, or the room a hub's `notify` named. A Welcome alone does not say which room it is for, and protocol-07 leaves how a provider hands one to its own client open. A Welcome relayed through the JSON compatibility lane (`POST /mimi/v1/welcome/ingest?recipient=`) names no room, so it is queued without one and its item carries no `room`; that route is not for the lane's clients, and a lane client that needs the room to know what it joins can refuse such a Welcome. Welcomes queued before the hub kept rooms read back the same way.
 

@@ -352,6 +352,14 @@ struct Item {
     /// with when the Welcome's GroupInfo carries none (`queued_welcome.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     ratchet_tree_option: Option<String>,
+    /// For a room message, when the room's hub accepted it, in milliseconds from the UNIX epoch (left out when the hub
+    /// did not keep it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accepted_timestamp: Option<u64>,
+    /// For an application message, the encoded `Frank` (protocol-07 §5.4) the room's hub sent with it, base64, the
+    /// bytes as sent (left out when none came).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frank: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -392,6 +400,8 @@ async fn inbox_fetch(
                 received_at: item.received_at,
                 room: item.room,
                 ratchet_tree_option: None,
+                accepted_timestamp: item.accepted_ms,
+                frank: item.frank.map(|frank| STANDARD.encode(frank)),
             })
             .collect()
     };
@@ -405,6 +415,8 @@ async fn inbox_fetch(
                 received_at: item.received_at,
                 room: item.room,
                 ratchet_tree_option: item.ratchet_tree_option.map(|tree| STANDARD.encode(tree)),
+                accepted_timestamp: None,
+                frank: None,
             })
             .collect(),
         messages: items(page.messages),
@@ -512,10 +524,13 @@ struct SubmitRequest {
 
 /// `submitMessage`'s answer when the room's hub accepted the message: the hub's acceptance time, in milliseconds from
 /// the UNIX epoch (protocol §5.4's `accepted_timestamp`), the time the copies it fanned out to the room's other members
-/// carry.
+/// carry, and the encoded `Frank` the room's hub returned, base64, the bytes as sent (left out when none came; this hub
+/// franks nothing, DIVERGENCES DIV-9).
 #[derive(Serialize)]
 struct Submitted {
     accepted_timestamp: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frank: Option<String>,
 }
 
 /// Send an application message into a room as the user. In a room hosted here the user must be an active participant
@@ -541,9 +556,12 @@ async fn submit_message(
         &message,
         now_unix(),
     ) {
-        crate::submit::Acceptance::Accepted { accepted_timestamp } => {
-            Json(Submitted { accepted_timestamp }).into_response()
-        }
+        // A room hosted here: this hub franks nothing (DIVERGENCES, DIV-9).
+        crate::submit::Acceptance::Accepted { accepted_timestamp } => Json(Submitted {
+            accepted_timestamp,
+            frank: None,
+        })
+        .into_response(),
         crate::submit::Acceptance::Refused => crate::problem::NOT_PERMITTED.response(),
         crate::submit::Acceptance::WrongGroup => crate::problem::GROUP_MISMATCH.response(),
         crate::submit::Acceptance::NotApplication => {
@@ -676,7 +694,14 @@ async fn relay_submit(
         Ok((200, bytes)) => match SubmitMessageResponse::decode(&bytes) {
             Ok(SubmitMessageResponse::Accepted {
                 accepted_timestamp, ..
-            }) => Json(Submitted { accepted_timestamp }).into_response(),
+            }) => match SubmitMessageResponse::frank_bytes(&bytes) {
+                Ok(frank) => Json(Submitted {
+                    accepted_timestamp,
+                    frank: frank.map(|frank| STANDARD.encode(frank)),
+                })
+                .into_response(),
+                Err(_) => crate::problem::UPSTREAM_FAILED.response(),
+            },
             Ok(_) => crate::problem::NOT_PERMITTED.response(),
             Err(_) => crate::problem::UPSTREAM_FAILED.response(),
         },

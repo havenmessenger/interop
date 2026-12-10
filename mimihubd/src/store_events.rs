@@ -14,7 +14,7 @@
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
-use super::{QueueRefused, SqliteStore};
+use super::{accepted_ms_from_sql, accepted_ms_to_sql, HubAcceptance, QueueRefused, SqliteStore};
 
 pub(super) const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS events (
@@ -86,6 +86,10 @@ pub struct EventRow {
     pub bytes: Option<Vec<u8>>,
     /// For a Welcome, the `RatchetTreeOption` it came with.
     pub ratchet_tree_option: Option<Vec<u8>>,
+    /// For a room message, when the room's hub accepted it, in milliseconds from the UNIX epoch.
+    pub accepted_ms: Option<u64>,
+    /// For an application message, the encoded `Frank` the room's hub sent with it, as sent.
+    pub frank: Option<Vec<u8>>,
     pub consent: Option<ConsentChange>,
     pub received_at: i64,
 }
@@ -99,6 +103,8 @@ impl std::fmt::Debug for EventRow {
             .field("user", &self.user)
             .field("room", &self.room)
             .field("bytes_len", &self.bytes.as_ref().map(Vec::len))
+            .field("accepted_ms", &self.accepted_ms)
+            .field("frank_len", &self.frank.as_ref().map(Vec::len))
             .field("consent", &self.consent)
             .finish()
     }
@@ -123,6 +129,7 @@ pub enum EventAck {
 impl SqliteStore {
     /// Append one event per item in `items` for `user`, in order, all or none. Refused ([`QueueRefused`]) when an item
     /// is out of bounds or the user's backlog of this kind has no room for all of them; a refused item takes no `seq`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn append_events(
         &self,
         kind: EventKind,
@@ -130,6 +137,7 @@ impl SqliteStore {
         room: Option<&str>,
         items: &[&[u8]],
         ratchet_tree_option: Option<&[u8]>,
+        acceptance: HubAcceptance<'_>,
         now_unix: u64,
     ) -> anyhow::Result<()> {
         if items
@@ -142,7 +150,12 @@ impl SqliteStore {
         }
         let rows: Vec<EventInsert<'_>> = items
             .iter()
-            .map(|bytes| (Some(*bytes), None, ratchet_tree_option))
+            .map(|bytes| EventInsert {
+                bytes: Some(*bytes),
+                consent_json: None,
+                ratchet_tree_option,
+                acceptance,
+            })
             .collect();
         self.atomically(|| append_in(&self.conn, kind, user, room, &rows, now_unix))??;
         self.wake_event_readers();
@@ -163,7 +176,12 @@ impl SqliteStore {
             EventKind::Consent,
             user,
             change.room.as_deref(),
-            &[(None, Some(json), None)],
+            &[EventInsert {
+                bytes: None,
+                consent_json: Some(json),
+                ratchet_tree_option: None,
+                acceptance: HubAcceptance::default(),
+            }],
             now_unix,
         ) {
             Ok(()) => Ok(()),
@@ -187,8 +205,8 @@ impl SqliteStore {
     ) -> anyhow::Result<(Vec<EventRow>, bool)> {
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
         let mut statement = self.conn.prepare(
-            "SELECT seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option FROM events \
-             WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            "SELECT seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option, accepted_ms, frank \
+             FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
         )?;
         let rows = statement.query_map(params![after_seq, limit.saturating_add(1)], |r| {
             Ok((
@@ -200,13 +218,26 @@ impl SqliteStore {
                 r.get::<_, Option<String>>(5)?,
                 r.get::<_, i64>(6)?,
                 r.get::<_, Option<Vec<u8>>>(7)?,
+                r.get::<_, Option<i64>>(8)?,
+                r.get::<_, Option<Vec<u8>>>(9)?,
             ))
         })?;
         let mut out = Vec::new();
         let mut size = 0usize;
         let mut more = false;
         for row in rows {
-            let (seq, kind, user, room, bytes, consent_json, ts, ratchet_tree_option) = row?;
+            let (
+                seq,
+                kind,
+                user,
+                room,
+                bytes,
+                consent_json,
+                ts,
+                ratchet_tree_option,
+                accepted_ms,
+                frank,
+            ) = row?;
             let len =
                 bytes.as_ref().map_or(0, Vec::len) + consent_json.as_ref().map_or(0, String::len);
             if i64::try_from(out.len()).unwrap_or(i64::MAX) >= limit
@@ -228,6 +259,8 @@ impl SqliteStore {
                 room,
                 bytes,
                 ratchet_tree_option,
+                accepted_ms: accepted_ms_from_sql(accepted_ms),
+                frank,
                 consent,
                 received_at: ts,
             });
@@ -298,8 +331,13 @@ impl SqliteStore {
 }
 
 /// Append `rows` (each a payload or a consent JSON) for `user` inside `tx`, numbering them from the cursor.
-/// One event to write: its bytes, its consent change, and a Welcome's tree option.
-type EventInsert<'a> = (Option<&'a [u8]>, Option<String>, Option<&'a [u8]>);
+/// One event to write: its bytes, its consent change, a Welcome's tree option, and what the room's hub said of a message.
+struct EventInsert<'a> {
+    bytes: Option<&'a [u8]>,
+    consent_json: Option<String>,
+    ratchet_tree_option: Option<&'a [u8]>,
+    acceptance: HubAcceptance<'a>,
+}
 
 fn append_in(
     tx: &rusqlite::Connection,
@@ -340,22 +378,25 @@ fn append_in(
     let mut seq: i64 = tx.query_row("SELECT last_seq FROM event_cursor WHERE id = 1", [], |r| {
         r.get(0)
     })?;
-    for (bytes, consent_json, ratchet_tree_option) in rows {
+    for row in rows {
         seq = seq
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("event sequence exhausted"))?;
         tx.execute(
-            "INSERT INTO events (seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO events \
+             (seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option, accepted_ms, frank) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 seq,
                 kind_str(kind),
                 user,
                 room,
-                bytes,
-                consent_json,
+                row.bytes,
+                row.consent_json,
                 i64::try_from(now_unix).unwrap_or(i64::MAX),
-                ratchet_tree_option
+                row.ratchet_tree_option,
+                accepted_ms_to_sql(row.acceptance.accepted_ms),
+                row.acceptance.frank
             ],
         )?;
     }
