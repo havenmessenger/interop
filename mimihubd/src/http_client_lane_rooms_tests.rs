@@ -257,7 +257,10 @@ async fn a_did_webvh_room_seeds_through_the_lanes_update() {
     let alice = Member::did_webvh(ALICE, "alice");
     let bob = Member::did_webvh(BOB, "bob");
     components.push((PARTICIPANT_LIST_COMPONENT, list(&[(ALICE, creator_role)])));
-    components.push((APP_COMPONENTS, app_components(&[heads()])));
+    components.push((
+        APP_COMPONENTS,
+        crate::didwebvh_fixtures::room_app_components(),
+    ));
     components.push((heads(), record([head_of(&alice)])));
     let mut group = group_with(&alice, room.as_bytes(), &components);
     let listing = ParticipantListUpdate {

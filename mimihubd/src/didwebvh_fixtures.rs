@@ -254,6 +254,12 @@ pub(crate) fn heads() -> u16 {
     DID_WEBVH.heads_component()
 }
 
+/// The `app_components` a conforming client founds a did_webvh room with: the record and the MIMI room components it
+/// may hold (0x0022-0x0025, 0x0027), every one of which a fixture leaf lists.
+pub(crate) fn room_app_components() -> Vec<u8> {
+    app_components(&[heads(), 0x0022, 0x0023, 0x0024, 0x0025, 0x0027])
+}
+
 /// The head a member's did_webvh credential carries, as the record holds it.
 pub(crate) fn head_of(member: &crate::mls_fixtures::Member) -> mls_didwebvh::DidWebvhHead {
     let log = crate::credential::verified_log(
@@ -304,7 +310,10 @@ pub(crate) fn group(
         creator,
         group_id,
         &[
-            (APP_COMPONENTS, app_components(&[heads()])),
+            (
+                APP_COMPONENTS,
+                crate::didwebvh_fixtures::room_app_components(),
+            ),
             (heads(), record([head_of(creator)])),
         ],
     )

@@ -108,7 +108,10 @@ fn seeded() -> Room {
         &alice,
         ROOM.as_bytes(),
         &[
-            (APP_COMPONENTS, app_components(&[heads()])),
+            (
+                APP_COMPONENTS,
+                crate::didwebvh_fixtures::room_app_components(),
+            ),
             (heads(), record([head_of(&alice)])),
             (PARTICIPANT_LIST_COMPONENT, list(&[(ALICE, 1)])),
         ],
@@ -243,7 +246,10 @@ fn an_untracked_room_takes_no_did_webvh_client_and_no_record() {
         };
         let mut components = vec![(PARTICIPANT_LIST_COMPONENT, list(&[(ALICE, 1)]))];
         if did_webvh || with_record {
-            components.push((APP_COMPONENTS, app_components(&[heads()])));
+            components.push((
+                APP_COMPONENTS,
+                crate::didwebvh_fixtures::room_app_components(),
+            ));
         }
         if did_webvh {
             components.push((heads(), record([head_of(&alice)])));
@@ -302,7 +308,10 @@ fn a_lane_users_did_webvh_room_seeds_and_takes_a_member_through_update() {
         PARTICIPANT_LIST_COMPONENT,
         list(&[(LANE_ALICE, ROLE_ADMIN)]),
     ));
-    components.push((APP_COMPONENTS, app_components(&[heads()])));
+    components.push((
+        APP_COMPONENTS,
+        crate::didwebvh_fixtures::room_app_components(),
+    ));
     components.push((heads(), record([head_of(&alice)])));
     let mut group = group_with(&alice, room.as_bytes(), &components);
     let (commit, group_info, tree) = commit(
@@ -349,7 +358,10 @@ fn a_did_webvh_seed_is_verified_even_where_untracked_rooms_are_accepted() {
         &alice,
         ROOM.as_bytes(),
         &[
-            (APP_COMPONENTS, app_components(&[heads()])),
+            (
+                APP_COMPONENTS,
+                crate::didwebvh_fixtures::room_app_components(),
+            ),
             (heads(), record([head_of(&alice)])),
             (PARTICIPANT_LIST_COMPONENT, list(&[(ALICE, 1)])),
         ],
@@ -394,7 +406,10 @@ fn a_room_listing_did_webvh_takes_a_basic_member_that_supports_it() {
         &alice,
         ROOM.as_bytes(),
         &[
-            (APP_COMPONENTS, app_components(&[heads()])),
+            (
+                APP_COMPONENTS,
+                crate::didwebvh_fixtures::room_app_components(),
+            ),
             (heads(), record([head_of(&alice)])),
             (PARTICIPANT_LIST_COMPONENT, list(&[(ALICE, 1)])),
         ],

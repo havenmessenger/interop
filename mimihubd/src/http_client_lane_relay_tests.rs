@@ -155,7 +155,10 @@ async fn key_material_requiring_did_webvh_is_answered_with_a_key_package_naming_
         .unwrap();
     let bob = Member::did_webvh(BOB, "bob");
     let heads = crate::didwebvh_fixtures::heads();
-    let lists_credential_only = bob.key_package().tls_serialize_detached().unwrap();
+    let lists_credential_only = bob
+        .key_package_naming_components(&[0x0022])
+        .tls_serialize_detached()
+        .unwrap();
     let names_the_record = bob
         .key_package_naming_components(&[heads])
         .tls_serialize_detached()
