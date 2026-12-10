@@ -277,10 +277,22 @@ fn a_first_roles_list_by_commit_is_refused() {
     let p = Provider::in_memory("hub.example").unwrap();
     let mut room = tracked_room(&p, None);
     let roles_list = encode_role_data(&roles(true));
+    // Named in `app_components` in the same Commit, as mls-extensions-11 §5 requires of the state it adds.
+    let named = mimi_core::app_components::encode_component_ids(&[
+        PARTICIPANT_LIST_COMPONENT,
+        ROLES_LIST_COMPONENT,
+    ]);
     let first = app_data_commit(
         &mut room.group,
         &room.alice,
-        &[(ROLES_LIST_COMPONENT, roles_list.clone(), roles_list.clone())],
+        &[
+            (
+                mimi_core::app_components::APP_COMPONENTS,
+                named.clone(),
+                named,
+            ),
+            (ROLES_LIST_COMPONENT, roles_list.clone(), roles_list.clone()),
+        ],
     );
     assert!(
         matches!(apply(&p, &first), Err(UpdateRefusal::Policy(_))),
@@ -519,14 +531,29 @@ fn a_policy_change_needs_its_capability() {
         },
         None,
     );
+    // The room was founded without a base policy: a Commit setting one names it in `app_components` too (mls-extensions-11
+    // §5), and the addition is authorized by the base policy's own rule.
+    let named = mimi_core::app_components::encode_component_ids(&[
+        PARTICIPANT_LIST_COMPONENT,
+        ROLES_LIST_COMPONENT,
+        crate::room_tree::BASE_ROOM_POLICY_COMPONENT,
+    ]);
+    let naming = (
+        mimi_core::app_components::APP_COMPONENTS,
+        named.clone(),
+        named,
+    );
     let bobs_base = app_data_commit(
         &mut room.bob_group,
         &room.bob,
-        &[(
-            crate::room_tree::BASE_ROOM_POLICY_COMPONENT,
-            base.clone(),
-            base.clone(),
-        )],
+        &[
+            naming.clone(),
+            (
+                crate::room_tree::BASE_ROOM_POLICY_COMPONENT,
+                base.clone(),
+                base.clone(),
+            ),
+        ],
     );
     assert!(
         matches!(apply(&p, &bobs_base), Err(UpdateRefusal::Policy(_))),
@@ -536,11 +563,14 @@ fn a_policy_change_needs_its_capability() {
     let alices = app_data_commit(
         &mut room.group,
         &room.alice,
-        &[(
-            crate::room_tree::BASE_ROOM_POLICY_COMPONENT,
-            base.clone(),
-            base,
-        )],
+        &[
+            naming,
+            (
+                crate::room_tree::BASE_ROOM_POLICY_COMPONENT,
+                base.clone(),
+                base,
+            ),
+        ],
     );
     apply(&p, &alices).unwrap();
     assert!(p.room_policy(ROOM).unwrap().unwrap().base.discoverable);

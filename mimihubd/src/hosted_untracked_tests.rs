@@ -393,7 +393,16 @@ fn a_seed_signed_by_another_member_than_the_committer_is_refused() {
 fn a_rooms_first_commit_that_only_names_it_needs_the_tree_too() {
     let p = Provider::in_memory(DOMAIN).unwrap();
     let alice = Member::new(ALICE);
-    let mut group = alices_group(&alice, 1, Vec::new());
+    // Founded naming room metadata, as createRoom's answer does, so the first Commit may set it.
+    let named = mimi_core::app_components::encode_component_ids(&[
+        PARTICIPANT_LIST_COMPONENT,
+        mimi_core::room_metadata::ROOM_METADATA_COMPONENT_ID,
+    ]);
+    let mut group = alices_group(
+        &alice,
+        1,
+        vec![(mimi_core::app_components::APP_COMPONENTS, named)],
+    );
     let commit = name_room(&mut group, &alice);
     let peer = member_example();
     let result = p.apply_update_request(
