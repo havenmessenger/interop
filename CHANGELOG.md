@@ -6,6 +6,8 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- DIVERGENCES: the tracked-room text says a Full GroupInfo that embeds a `ratchet_tree` extension is taken, though
+  protocol-07's `HandshakeBundle` has the GroupInfo omit it, and that the reference implementation's hub refuses one.
 - mimihubd: a room whose tree the hub keeps takes a Commit that changes `app_components` (mls-extensions-11 §5.1),
   which it refused before as unreadable. Every update must decode as a ComponentsList and the last one is the new
   entry; each component the new entry adds must be listed by every member's leaf after the Commit; each component it

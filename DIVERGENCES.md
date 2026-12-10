@@ -268,7 +268,9 @@ on the wire.
   Distribution Service (DS) from the handshake in the group", ratchet-tree-options-02 §3) or `outOfBand` reaches the
   joiner with no tree, even in a tracked room whose tree this hub holds. The joiner fetches the tree itself, from the
   room's `groupInfo`. The reference implementation's hub attaches its own tree to the Welcomes it fans out; this hub
-  does not yet. Seeding is trust on first use: a member that already holds the room's next epoch can seed a tree of its own
+  does not yet. A Full GroupInfo that embeds a `ratchet_tree` extension is taken as it is, though protocol-07's
+  `HandshakeBundle` says "Both the Welcome and GroupInfo omit the ratchet_tree"; only a Partial GroupInfo is refused for
+  carrying one (`src/partial_group_info.rs`). The reference implementation's hub refuses such a GroupInfo. Seeding is trust on first use: a member that already holds the room's next epoch can seed a tree of its own
   making. It is narrowed by what the hub checks first: the GroupInfo is for the epoch after the Commit, signed by a
   member of the tree it comes with; that member's provider is the peer that sent the bundle; and every client in the
   tree is a client of a user the room lists. A listed user need not have a client in the tree: protocol-07 §7.5 lets a
