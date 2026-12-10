@@ -68,6 +68,17 @@ pub const LANE_ROOM_COMPONENT_IDS: [u16; 4] = [
     crate::room_tree::BASE_ROOM_POLICY_COMPONENT,
 ];
 
+/// The components a lane room's `app_components` names from its creation: those it holds state for, and room metadata
+/// (protocol-07 §10.4), which a room commonly sets later. Naming it from the start lets the metadata be set without a
+/// change to which components every member must list.
+pub const LANE_ROOM_NAMED_COMPONENT_IDS: [u16; 5] = [
+    mimi_core::app_data::PARTICIPANT_LIST_COMPONENT,
+    mimi_core::room_metadata::ROOM_METADATA_COMPONENT_ID,
+    mimi_core::operational_parameters::OPERATIONAL_POLICY_COMPONENT_ID,
+    crate::room_tree::ROLES_LIST_COMPONENT,
+    crate::room_tree::BASE_ROOM_POLICY_COMPONENT,
+];
+
 impl LaneRoomProfile {
     /// The profile with no file: admins add, remove, ban and change roles; members send and may leave; every
     /// participant may add its own further clients; the creator is an admin; external Commits are refused.
@@ -126,7 +137,7 @@ impl LaneRoomProfile {
         vec![
             (
                 mimi_core::app_components::APP_COMPONENTS,
-                mimi_core::app_components::encode_component_ids(&LANE_ROOM_COMPONENT_IDS),
+                mimi_core::app_components::encode_component_ids(&LANE_ROOM_NAMED_COMPONENT_IDS),
             ),
             (
                 crate::room_tree::ROLES_LIST_COMPONENT,

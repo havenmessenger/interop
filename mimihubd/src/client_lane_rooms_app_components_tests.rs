@@ -65,3 +65,26 @@ fn a_lane_room_names_every_component_it_holds() {
         "the old shape names nothing"
     );
 }
+
+/// createRoom's `app_components` names room metadata (`0x0023`) beside the components a lane room holds from creation,
+/// so a member may set the room's metadata later without changing which components the room requires. Revert check:
+/// answer only the components the room starts with, and room metadata is not named.
+#[test]
+fn a_lane_room_names_room_metadata_from_the_start() {
+    let answered = LaneRoomProfile::neutral().components();
+    let named = answered
+        .iter()
+        .find(|(id, _)| *id == APP_COMPONENTS)
+        .and_then(|(_, value)| mimi_core::app_components::decode_component_ids(value))
+        .expect("createRoom answers app_components");
+    assert!(
+        named.contains(&mimi_core::room_metadata::ROOM_METADATA_COMPONENT_ID),
+        "PLANT-LANE-ROOM-METADATA: createRoom's app_components does not name room metadata: {named:04x?}"
+    );
+    assert!(
+        !answered
+            .iter()
+            .any(|(id, _)| *id == mimi_core::room_metadata::ROOM_METADATA_COMPONENT_ID),
+        "a lane room holds no metadata from creation"
+    );
+}

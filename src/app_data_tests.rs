@@ -214,3 +214,44 @@ fn a_component_this_crate_does_not_read_is_refused() {
         ));
     }
 }
+
+/// `app_components` takes its last update whole, and a remove deletes it; an update that does not decode as a list of
+/// component IDs is refused (mls-extensions-11 §5.1). Revert check: take `app_components` as a component this crate
+/// does not read, and the first answer is `Unknown`; skip the decode, and the last is taken.
+#[test]
+fn app_components_takes_its_last_update_whole() {
+    use crate::app_components::{encode_component_ids, APP_COMPONENTS};
+    let before = encode_component_ids(&[0x0022]);
+    let (first, last) = (
+        encode_component_ids(&[0x0022, 0x0023]),
+        encode_component_ids(&[0x0022, 0x0023, 0x0027]),
+    );
+    assert_eq!(
+        resolve_component(
+            APP_COMPONENTS,
+            Some(&before),
+            &[
+                ComponentChange::Update(&first),
+                ComponentChange::Update(&last)
+            ]
+        )
+        .unwrap(),
+        Some(last.clone()),
+        "PLANT-APP-COMPONENTS-WHOLE"
+    );
+    assert_eq!(
+        resolve_component(APP_COMPONENTS, Some(&before), &[ComponentChange::Remove]).unwrap(),
+        None
+    );
+    assert!(
+        matches!(
+            resolve_component(
+                APP_COMPONENTS,
+                Some(&before),
+                &[ComponentChange::Update(&[0x05, 0x00])]
+            ),
+            Err(AppDataError::ComponentsList)
+        ),
+        "PLANT-APP-COMPONENTS-DECODE"
+    );
+}

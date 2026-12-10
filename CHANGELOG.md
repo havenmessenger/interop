@@ -6,6 +6,16 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: a room whose tree the hub keeps takes a Commit that changes `app_components` (mls-extensions-11 §5.1),
+  which it refused before as unreadable. Every update must decode as a ComponentsList and the last one is the new
+  entry; each component the new entry adds must be listed by every member's leaf after the Commit; each component it
+  drops must leave no state behind. A change that sets or removes no state with it needs `canChangeRoomMembershipStyle`
+  in a room with roles; one that comes with its component's state is authorized by that state's own rule. A room whose
+  tree the hub does not keep refuses such a change, by name. DIVERGENCES DIV-27 and the directory's DIV-10 text say so.
+- mimi-core: `app_data::resolve_component` resolves `app_components` updates whole (the last update wins, and a remove
+  takes the entry out) and refuses a value that is not a ComponentsList (`AppDataError::ComponentsList`).
+- mimihubd: createRoom's `app_components` names room metadata (`0x0023`) beside the components a lane room starts with,
+  so a member may set the room's metadata later without changing which components the room requires.
 - DIVERGENCES: DIV-27 says the hub does not yet check that a leaf lists every component its group requires
   (mls-extensions-11 §5), why (the clients this project ships don't list the franking components or the
   `did_webvh_heads` component yet), and that the check follows once they do. The tracked-room text says a

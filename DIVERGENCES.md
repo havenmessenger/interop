@@ -1035,11 +1035,35 @@ draft-ietf-mls-extensions-11 §5: a GroupContext's `app_components` lists the co
 and it is invalid if its app data dictionary holds an entry for a component (other than `app_components` and
 `safe_aad`) that the list does not name; a member's leaf must list every component the group requires.
 
-createRoom answers an `app_components` naming the components a lane room starts with (DIV-19), and the `mls_lab`
-example names every component its rooms hold. The hub does not yet check either rule. A room whose GroupContext names
-fewer components than it holds, or none, is taken and tracked as before, and a member whose leaf lists fewer than the
-group requires is added. The one exception is the did_webvh rules: a group with a did_webvh leaf must name the
-`did_webvh_heads` component in its `app_components` (`didwebvh_rules::check_context`).
+createRoom answers an `app_components` naming the components a lane room starts with and room metadata (`0x0023`),
+which a lane room may set later (DIV-19), and the `mls_lab` example names every component its rooms hold. The hub
+does not yet check either rule on every Commit. A room whose GroupContext names fewer components than it holds, or
+none, is taken and tracked as before, and a member whose leaf lists fewer than the group requires is added. There are
+two exceptions:
+- the did_webvh rules: a group with a did_webvh leaf must name the `did_webvh_heads` component in its `app_components`
+  (`didwebvh_rules::check_context`);
+- a Commit that changes `app_components` itself, below.
+
+**A change to `app_components`.** -11 §5.1: "The update field of an update proposal contains the complete new value of
+the entry, encoded as the entry itself is: a ComponentsList for app_components and safe_aad"; "If a Commit contains
+several update proposals for one of these components, the value of the last one in the Commit becomes the new entry";
+"A remove proposal deletes the entry." In a room whose tree it keeps, the hub takes such a Commit when:
+- every update decodes as a ComponentsList, and the last one is the new entry;
+- every member of the resulting tree lists each component the new entry names that the old one didn't (§5: "A Commit
+  is invalid if the GroupContext of the resulting epoch requires a component that a member of the resulting epoch does
+  not list");
+- each component it drops leaves no state in the dictionary.
+
+The hub reads updates to the participant list and the room-policy and metadata components, not removes of them: a
+Commit that removes one is refused as unreadable. So today a component that holds state can't be dropped from
+`app_components`; one the room names and holds nothing for can.
+
+A room whose tree the hub does not keep refuses an `app_components` change, since the member check needs the tree.
+
+**Who may change it.** The draft names no rule. Here, a component added together with its state in the same Commit is
+authorized by that state's own rule (DIV-15), and a change that sets or removes no state with it needs
+`canChangeRoomMembershipStyle`, the capability that governs the base policy: requiring a component narrows who may
+join. The reference implementation's hub lets any member make the change.
 
 The leaf rule reads, in -11 §5: "A LeafNode in a group is invalid if the app_components or safe_aad component in the
 GroupContext lists a component that the corresponding component in the LeafNode does not list." The reference

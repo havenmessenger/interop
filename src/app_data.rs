@@ -41,6 +41,10 @@ pub enum AppDataError {
     /// The Commit removes the participant list.
     #[error("the participant list is never removed")]
     ListRemoved,
+    /// An update to `app_components` that does not decode as a ComponentsList (mls-extensions-11 §5.1: "The proposal is
+    /// invalid if the field does not decode as such").
+    #[error("an app_components update does not decode as a list of component IDs")]
+    ComponentsList,
     /// The Commit removes the component and changes it too, or carries no change for it.
     #[error("component {0:#06x}: a removal is a component's only change")]
     Shape(u16),
@@ -69,6 +73,21 @@ pub fn resolve_component(
         .any(|change| matches!(change, ComponentChange::Remove));
     if changes.is_empty() || (removal && changes.len() != 1) {
         return Err(AppDataError::Shape(component));
+    }
+    // `app_components` (mls-extensions-11 §5.1): "The update field of an update proposal contains the complete new value
+    // of the entry, encoded as the entry itself is: a ComponentsList"; the last update in the Commit wins, and "A remove
+    // proposal deletes the entry."
+    if component == crate::app_components::APP_COMPONENTS {
+        for change in changes {
+            if let ComponentChange::Update(value) = change {
+                crate::app_components::decode_component_ids(value)
+                    .ok_or(AppDataError::ComponentsList)?;
+            }
+        }
+        return Ok(match changes.last() {
+            Some(ComponentChange::Update(value)) => Some(value.to_vec()),
+            _ => None,
+        });
     }
     if component != PARTICIPANT_LIST_COMPONENT {
         if !WHOLE_VALUE_COMPONENTS.contains(&component) {

@@ -116,20 +116,18 @@ impl Member {
 
     /// A KeyPackage for this member whose leaf's `app_components` (mls-extensions §7.5, component 0x0001) names `ids`.
     pub(crate) fn key_package_naming_components(&self, ids: &[u16]) -> KeyPackage {
-        let mut dictionary = AppDataDictionary::new();
-        let _ = dictionary.insert(0x0001, crate::didwebvh_fixtures::app_components(ids));
-        KeyPackage::builder()
-            .leaf_node_capabilities(self.leaf_capabilities())
-            .leaf_node_extensions(
-                Extensions::single(Extension::AppDataDictionary(
-                    AppDataDictionaryExtension::new(dictionary),
-                ))
-                .unwrap(),
-            )
-            .build(SUITE, &self.provider, &self.signer, self.credential.clone())
-            .unwrap()
+        self.key_package_bundle_naming_components(ids)
             .key_package()
             .clone()
+    }
+
+    /// As [`Self::key_package_bundle`], its leaf's `app_components` naming `ids`.
+    pub(crate) fn key_package_bundle_naming_components(&self, ids: &[u16]) -> KeyPackageBundle {
+        KeyPackage::builder()
+            .leaf_node_capabilities(self.leaf_capabilities())
+            .leaf_node_extensions(leaf_naming_components(ids))
+            .build(SUITE, &self.provider, &self.signer, self.credential.clone())
+            .unwrap()
     }
 
     /// A KeyPackage bundle (with its private keys in this member's provider), for a join that processes the Welcome.
@@ -151,10 +149,25 @@ impl Member {
         group_id: &[u8],
         components: &[(u16, Vec<u8>)],
     ) -> MlsGroup {
+        self.create_group_listing(group_id, components, None)
+    }
+
+    /// As [`Self::create_group_with`], the creator's leaf's `app_components` naming `leaf_ids` when given.
+    pub(crate) fn create_group_listing(
+        &self,
+        group_id: &[u8],
+        components: &[(u16, Vec<u8>)],
+        leaf_ids: Option<&[u16]>,
+    ) -> MlsGroup {
         let mut builder = MlsGroupCreateConfig::builder()
             .ciphersuite(SUITE)
             .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
             .capabilities(self.leaf_capabilities());
+        if let Some(ids) = leaf_ids {
+            builder = builder
+                .with_leaf_node_extensions(leaf_naming_components(ids))
+                .unwrap();
+        }
         if !components.is_empty() {
             let mut dictionary = AppDataDictionary::new();
             for (id, value) in components {
@@ -179,6 +192,16 @@ impl Member {
     }
 }
 
+/// A leaf's extensions whose `app_components` (component 0x0001) names `ids`.
+pub(crate) fn leaf_naming_components(ids: &[u16]) -> Extensions<LeafNode> {
+    let mut dictionary = AppDataDictionary::new();
+    let _ = dictionary.insert(0x0001, crate::didwebvh_fixtures::app_components(ids));
+    Extensions::single(Extension::AppDataDictionary(
+        AppDataDictionaryExtension::new(dictionary),
+    ))
+    .unwrap()
+}
+
 /// The capabilities every fixture leaf advertises: the suite, the app data dictionary, AppDataUpdate, basic credentials.
 pub(crate) fn capabilities() -> Capabilities {
     Capabilities::new(
@@ -192,7 +215,16 @@ pub(crate) fn capabilities() -> Capabilities {
 
 /// `by` adds `joiner` to `group` and merges; `joiner` processes the Welcome and has its own copy of the group.
 pub(crate) fn add_and_join(group: &mut MlsGroup, by: &Member, joiner: &Member) -> MlsGroup {
-    let key_package = joiner.key_package_bundle();
+    add_and_join_with(group, by, joiner, joiner.key_package_bundle())
+}
+
+/// As [`add_and_join`], `joiner` joining with `key_package`.
+pub(crate) fn add_and_join_with(
+    group: &mut MlsGroup,
+    by: &Member,
+    joiner: &Member,
+    key_package: KeyPackageBundle,
+) -> MlsGroup {
     let (_commit, welcome, _group_info) = group
         .add_members(
             &by.provider,
@@ -248,6 +280,16 @@ pub(crate) fn app_data_commit(
     by: &Member,
     updates: &[(u16, Vec<u8>, Vec<u8>)],
 ) -> Vec<u8> {
+    app_data_commit_removing(group, by, updates, &[])
+}
+
+/// As [`app_data_commit`], with an AppDataUpdate remove for each of `removes` after the updates.
+pub(crate) fn app_data_commit_removing(
+    group: &mut MlsGroup,
+    by: &Member,
+    updates: &[(u16, Vec<u8>, Vec<u8>)],
+    removes: &[u16],
+) -> Vec<u8> {
     let proposals: Vec<Proposal> = updates
         .iter()
         .map(|(component, update, _)| {
@@ -256,6 +298,9 @@ pub(crate) fn app_data_commit(
                 update.clone(),
             )))
         })
+        .chain(removes.iter().map(|component| {
+            Proposal::AppDataUpdate(Box::new(AppDataUpdateProposal::remove(*component)))
+        }))
         .collect();
     let mut stage = group
         .commit_builder()
@@ -268,6 +313,9 @@ pub(crate) fn app_data_commit(
             *component,
             value.clone().into(),
         ));
+    }
+    for component in removes {
+        updater.remove(component);
     }
     stage.with_app_data_dictionary_updates(updater.changes());
     let (commit, _welcome, _group_info) = stage

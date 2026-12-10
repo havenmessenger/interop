@@ -87,6 +87,13 @@ pub struct StagedRoomCommit {
 }
 
 impl StagedRoomCommit {
+    /// The room's GroupContext before the Commit and after it.
+    pub(crate) fn contexts(
+        &self,
+    ) -> (&openmls::group::GroupContext, &openmls::group::GroupContext) {
+        (self.group.group_context(), self.staged.group_context())
+    }
+
     /// The room's list and clients around this Commit, for [`crate::list_leaves::require_paired`]: the participant list
     /// before it (the group's GroupContext) and after it (the GroupContext as staged, its AppDataUpdates resolved), the
     /// clients it adds and removes, held proposals included, and the user of each client after it. A group that carries
@@ -470,6 +477,9 @@ fn app_data_refusal(error: AppDataError) -> UpdateRefusal {
             UpdateRefusal::Invalid(DOES_NOT_APPLY)
         }
         AppDataError::Unknown(_) => UpdateRefusal::Invalid(NOT_READ),
+        AppDataError::ComponentsList => UpdateRefusal::Invalid(
+            "an app_components update does not decode as a list of component IDs (mls-extensions-11 §5.1)",
+        ),
     }
 }
 
@@ -803,6 +813,28 @@ impl Provider {
                     sender_provider.as_deref().unwrap_or("an unknown sender")
                 );
             }
+        }
+        // A change to which components every member must list, held to its meaning on the tree after it.
+        if let Some(change) =
+            crate::app_components_update::change(group.group_context(), staged.group_context())
+        {
+            let after = self.group_after(tracking, commit).ok_or_else(|| {
+                refused(
+                    "the hub could not build the room's tree after it to check its app_components change",
+                    sender_provider.clone(),
+                    UpdateRefusal::Store,
+                )
+            })?;
+            let indexes: Vec<_> = after.members().map(|member| member.index).collect();
+            crate::app_components_update::check(
+                &change,
+                staged.group_context(),
+                indexes.into_iter().filter_map(|index| after.leaf(index)),
+            )
+            .map_err(|(why, component)| {
+                eprintln!("[mimihubd] {room_uri}: component {component:#06x}: {why}");
+                refused(why, sender_provider.clone(), UpdateRefusal::Invalid(why))
+            })?;
         }
         let had_roles_list = app_data(group.group_context(), ROLES_LIST_COMPONENT).is_some();
         Ok(StagedRoomCommit {

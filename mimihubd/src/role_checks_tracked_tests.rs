@@ -95,6 +95,17 @@ struct Room {
 /// Alice's group, created with `roles` (or no `roles_list`) and the list in its GroupContext, Bob added and joined, and
 /// the hub seeded from the bundle after that Commit.
 fn tracked_room(p: &Provider, roles: Option<&[Role]>) -> Room {
+    tracked_room_with(p, roles, &[], None)
+}
+
+/// As [`tracked_room`], with `extra` components in the GroupContext beside the list and roles, and, when `leaves` is
+/// given, Alice's and Bob's leaves naming those components in their `app_components`.
+fn tracked_room_with(
+    p: &Provider,
+    roles: Option<&[Role]>,
+    extra: &[(u16, Vec<u8>)],
+    leaves: Option<(&[u16], &[u16])>,
+) -> Room {
     let alice = Member::new(ALICE);
     let bob = Member::new(BOB);
     let mut components = vec![(
@@ -104,8 +115,17 @@ fn tracked_room(p: &Provider, roles: Option<&[Role]>) -> Room {
     if let Some(roles) = roles {
         components.push((ROLES_LIST_COMPONENT, encode_role_data(roles)));
     }
-    let mut group = alice.create_group_with(GROUP, &components);
-    let bob_group = add_and_join(&mut group, &alice, &bob);
+    components.extend(extra.iter().cloned());
+    let mut group = alice.create_group_listing(GROUP, &components, leaves.map(|(a, _)| a));
+    let bob_group = match leaves {
+        Some((_, bobs)) => crate::mls_fixtures::add_and_join_with(
+            &mut group,
+            &alice,
+            &bob,
+            bob.key_package_bundle_naming_components(bobs),
+        ),
+        None => add_and_join(&mut group, &alice, &bob),
+    };
     let tree = group
         .export_ratchet_tree()
         .tls_serialize_detached()
@@ -531,3 +551,6 @@ mod own_clients;
 
 #[path = "key_rotation_commit_tests.rs"]
 mod key_rotation;
+
+#[path = "app_components_update_tests.rs"]
+mod app_components_update;
