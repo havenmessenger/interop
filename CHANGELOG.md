@@ -6,6 +6,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- DIVERGENCES: DIV-27 says the hub does not yet check that a leaf lists every component its group requires
+  (mls-extensions-11 §5), why (the clients this project ships don't list the franking components or the
+  `did_webvh_heads` component yet), and that the check follows once they do. The tracked-room text says a
+  `distributionService` or `outOfBand` Welcome reaches its joiner with no tree.
 - mimihubd: a renewed leaf whose credential type changes (Basic to did_webvh, or back) is refused as
   "a client's new leaf carries another credential type than the client's", not as naming another user. DIVERGENCES
   states the rule beside the successor rule, and records that each `ClientKeyMaterial` this hub sends names its client

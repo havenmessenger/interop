@@ -263,7 +263,12 @@ on the wire.
 - **Tracked rooms: the hub keeps the room's ratchet tree once a bundle gives it one.** A room is tracked from the first
   accepted Commit whose bundle carries a Full GroupInfo and a full ratchet tree (ratchet-tree-options `full`). From then
   on the hub moves the tree on from every Commit it accepts, so any `RatchetTreeOption` will do (a `distributionService`
-  hub, from the room's second Commit). Seeding is trust on first use: a member that already holds the room's next epoch can seed a tree of its own
+  hub, from the room's second Commit). A Welcome keeps the `RatchetTreeOption` its Commit came with, as sent
+  (`mimihubd/src/queued_welcome.rs`). One sent with `distributionService` ("the ratchet_tree is reconstructed by the
+  Distribution Service (DS) from the handshake in the group", ratchet-tree-options-02 §3) or `outOfBand` reaches the
+  joiner with no tree, even in a tracked room whose tree this hub holds. The joiner fetches the tree itself, from the
+  room's `groupInfo`. The reference implementation's hub attaches its own tree to the Welcomes it fans out; this hub
+  does not yet. Seeding is trust on first use: a member that already holds the room's next epoch can seed a tree of its own
   making. It is narrowed by what the hub checks first: the GroupInfo is for the epoch after the Commit, signed by a
   member of the tree it comes with; that member's provider is the peer that sent the bundle; and every client in the
   tree is a client of a user the room lists. A listed user need not have a client in the tree: protocol-07 §7.5 lets a
@@ -1031,9 +1036,20 @@ and it is invalid if its app data dictionary holds an entry for a component (oth
 `safe_aad`) that the list does not name; a member's leaf must list every component the group requires.
 
 createRoom answers an `app_components` naming the components a lane room starts with (DIV-19), and the `mls_lab`
-example names every component its rooms hold. The hub itself checks neither rule: a room whose GroupContext names
-fewer, or none, is taken and tracked as before, and a member whose leaf lists fewer is added. The rules are the
-clients' to keep, as the draft has them; the hub carries what they send.
+example names every component its rooms hold. The hub does not yet check either rule. A room whose GroupContext names
+fewer components than it holds, or none, is taken and tracked as before, and a member whose leaf lists fewer than the
+group requires is added. The one exception is the did_webvh rules: a group with a did_webvh leaf must name the
+`did_webvh_heads` component in its `app_components` (`didwebvh_rules::check_context`).
+
+The leaf rule reads, in -11 §5: "A LeafNode in a group is invalid if the app_components or safe_aad component in the
+GroupContext lists a component that the corresponding component in the LeafNode does not list." The reference
+implementation's hub refuses such a leaf. This hub will check it too: each new or renewed leaf against the resulting
+GroupContext's `app_components` and `safe_aad`, every member when a Commit changes what the group requires, and every
+leaf of a seed, using `mimi_core::app_components::unsupported_components`. It does not yet, because the clients this
+project ships don't list everything such rooms require today. Their leaves list neither `frank_aad` (0x0020) and
+`franking_agent` (0x0021) nor a `safe_aad` entry, which a franked room requires. Basic leaves don't list the
+`did_webvh_heads` component, which a room with did_webvh members requires. Checking now would refuse those clients in
+rooms they use. The check follows once their leaves list these components.
 
 -11 §4.7 also has a GroupContextExtensions proposal leave the `app_data_dictionary` as it is. The hub refuses every
 Commit that carries a GroupContextExtensions proposal (DIV-10), so the dictionary changes here by AppDataUpdate alone.
