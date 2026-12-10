@@ -172,6 +172,11 @@ impl Provider {
         let mut unrecorded = false;
         for kpref in &refs {
             if let Some(user) = self.store.client_for_kpref(kpref)? {
+                // The Commit was checked against the user's consent when it was taken; read again here, the one check
+                // every delivery passes (`keypackage_consent.rs`).
+                if !self.deliver_welcome_consented(&user, kpref, room_uri)? {
+                    continue;
+                }
                 // A local member whose Welcome queue refuses it is skipped; the others still get theirs.
                 match self.relay_welcome(
                     &user,

@@ -108,7 +108,12 @@ async fn a_user_of_another_hub_is_welcomed_and_reads_the_room_through_their_lane
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // A claims it from B, as its keyMaterial client would.
+    // A claims it from B, as its keyMaterial client would: B serves it to Alice, whom Bob lets add him to any room.
+    b.provider
+        .lock()
+        .unwrap()
+        .serve_with_consent(ALICE, BOB, None, crate::http::now_unix())
+        .unwrap();
     a.provider
         .lock()
         .unwrap()

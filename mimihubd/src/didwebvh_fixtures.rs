@@ -376,6 +376,8 @@ pub(crate) fn join(
 #[derive(Default)]
 pub(crate) struct Change<'a> {
     pub(crate) adds: Vec<&'a crate::mls_fixtures::Member>,
+    /// Further clients to add, by the KeyPackage each is added with.
+    pub(crate) key_packages: Vec<openmls::prelude::KeyPackage>,
     pub(crate) removes: Vec<u32>,
     /// An AppDataUpdate setting the record to this value.
     pub(crate) record: Option<Vec<u8>>,
@@ -411,7 +413,13 @@ pub(crate) fn commit_welcoming(
     use openmls::prelude::*;
     let mut builder = group
         .commit_builder()
-        .propose_adds(change.adds.iter().map(|member| member.key_package()))
+        .propose_adds(
+            change
+                .adds
+                .iter()
+                .map(|member| member.key_package())
+                .chain(change.key_packages.iter().cloned()),
+        )
         .propose_removals(change.removes.iter().copied().map(LeafNodeIndex::new));
     if let Some(record) = &change.record {
         builder = builder.add_proposals([Proposal::AppDataUpdate(Box::new(

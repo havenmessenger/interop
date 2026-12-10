@@ -43,6 +43,7 @@ mod hosted_untracked;
 pub mod http;
 pub mod identifier_search;
 pub mod key_material_proxy;
+mod keypackage_consent;
 mod list_leaves;
 #[cfg(test)]
 mod mls_fixtures;
@@ -696,6 +697,10 @@ impl Provider {
         let mut users = Vec::new();
         for kpref in members {
             if let Some(user) = self.store.client_for_kpref(&kpref)? {
+                // A Welcome into a room the user's consent does not cover is dropped for that user only.
+                if !self.deliver_welcome_consented(&user, &kpref, room)? {
+                    continue;
+                }
                 // A user whose Welcome queue refuses it is skipped; the Welcome still reaches the others it names.
                 let tree = message_and_tail.get(welcome.len()..);
                 match self.relay_welcome(&user, Some(room), &welcome, tree, now_unix) {
@@ -1102,12 +1107,28 @@ impl Provider {
         meets: impl Fn(&[u8]) -> bool,
     ) -> anyhow::Result<Result<crate::store::KeyClaim, KeyPackageAccess>> {
         match self.keypackage_access(requester_uri, target_uri, room_uri)? {
-            KeyPackageAccess::Allowed => Ok(Ok(self.store.claim_key_package_meeting(
-                &self.key_package_user(target_username),
-                now_unix,
-                self.last_resort_reuse,
-                meets,
-            )?)),
+            KeyPackageAccess::Allowed => {
+                let claim = self.store.claim_key_package_meeting(
+                    &self.key_package_user(target_username),
+                    now_unix,
+                    self.last_resort_reuse,
+                    meets,
+                )?;
+                // Who it was served to, for whom and for which room: a Welcome that spends it reaches the user only in a
+                // room that consent covers when it arrives (`keypackage_consent.rs`).
+                if let crate::store::KeyClaim::Claimed(bytes) = &claim {
+                    let kpref = keypackage_ref(bytes, self.accepted_suites())?;
+                    self.store.record_kpref_served(
+                        &kpref,
+                        requester_uri,
+                        target_uri,
+                        room_uri,
+                        now_unix,
+                        now_unix + KEYPACKAGE_TTL_SECS,
+                    )?;
+                }
+                Ok(Ok(claim))
+            }
             deny => Ok(Err(deny)),
         }
     }
@@ -1333,6 +1354,13 @@ impl Provider {
             )?),
             None => None,
         };
+        // A client of one of our users is added only into a room the user's consent covers (`keypackage_consent.rs`),
+        // checked before anything changes.
+        self.require_added_clients_consented(
+            room_uri,
+            &commit,
+            tracked.as_ref().and_then(|staged| staged.sender.as_deref()),
+        )?;
         // A did_webvh client or the record is held to the group rules, which need the room's tree. A room whose tree the
         // hub does not keep takes either only in the Commit that seeds it, with the seed verified first (the rules a
         // joiner checks, `room_tree::verify_seed`), whatever the policy for untracked rooms.

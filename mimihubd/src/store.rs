@@ -10,6 +10,17 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+/// One time this provider served a KeyPackage through keyMaterial.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KprefServed {
+    /// The user who asked, as the request named it.
+    pub requester: String,
+    /// The user whose KeyPackage it was, as the request named them.
+    pub target: String,
+    /// The room the request named, if any.
+    pub room: Option<String>,
+}
+
 /// What claiming a KeyPackage for a request found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyClaim {
@@ -139,6 +150,19 @@ CREATE TABLE IF NOT EXISTS kpref_provider (
     provider  TEXT NOT NULL,
     not_after INTEGER NOT NULL
 );
+-- Each time this provider served one of its users' KeyPackages through keyMaterial: who asked, for which user and
+-- which room (NULL when the request named none). A Welcome that names the KeyPackage is delivered only into a room the
+-- user's consent to one of these requesters covers at delivery (`keypackage_consent.rs`). A table, not columns of
+-- `kpref_client`: that row is written at publish, and a last-resort KeyPackage may be served more than once.
+CREATE TABLE IF NOT EXISTS kpref_served (
+    kpref     BLOB NOT NULL,
+    requester TEXT NOT NULL,
+    target    TEXT NOT NULL,
+    room      TEXT,
+    served_at INTEGER NOT NULL,
+    not_after INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS kpref_served_by_kpref ON kpref_served (kpref);
 
 CREATE TABLE IF NOT EXISTS enrolled (
     username TEXT PRIMARY KEY
@@ -838,10 +862,53 @@ impl SqliteStore {
             .optional()?)
     }
 
+    /// Record that this provider served the KeyPackage `kpref` names to `requester`, for `target`, for `room` (`None`
+    /// when the request named no room).
+    pub fn record_kpref_served(
+        &self,
+        kpref: &[u8],
+        requester: &str,
+        target: &str,
+        room: Option<&str>,
+        served_at: u64,
+        not_after: u64,
+    ) -> anyhow::Result<()> {
+        self.conn.execute(
+            "INSERT INTO kpref_served (kpref, requester, target, room, served_at, not_after)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                kpref,
+                requester,
+                target,
+                room,
+                served_at as i64,
+                not_after as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Every time the KeyPackage `kpref` names was served, oldest first.
+    pub fn kpref_served(&self, kpref: &[u8]) -> anyhow::Result<Vec<KprefServed>> {
+        let mut statement = self.conn.prepare(
+            "SELECT requester, target, room FROM kpref_served WHERE kpref = ?1 ORDER BY rowid",
+        )?;
+        let rows = statement.query_map(params![kpref], |row| {
+            Ok(KprefServed {
+                requester: row.get(0)?,
+                target: row.get(1)?,
+                room: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Forget both associations for a consumed KeyPackageRef (after its Welcome is forwarded/delivered).
     pub fn forget_kpref(&self, kpref: &[u8]) -> anyhow::Result<()> {
         self.conn
             .execute("DELETE FROM kpref_client WHERE kpref = ?1", params![kpref])?;
+        self.conn
+            .execute("DELETE FROM kpref_served WHERE kpref = ?1", params![kpref])?;
         self.conn.execute(
             "DELETE FROM kpref_provider WHERE kpref = ?1",
             params![kpref],
@@ -1996,6 +2063,10 @@ impl SqliteStore {
         )?;
         let p = self.conn.execute(
             "DELETE FROM kpref_provider WHERE not_after < ?1",
+            params![now_unix as i64],
+        )?;
+        self.conn.execute(
+            "DELETE FROM kpref_served WHERE not_after < ?1",
             params![now_unix as i64],
         )?;
         Ok(c + p)

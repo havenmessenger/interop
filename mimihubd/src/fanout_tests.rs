@@ -331,6 +331,15 @@ fn a_full_welcome_queue_does_not_stop_the_other_welcomed_user() {
         .unwrap();
     p.publish_key_package("erin", &erins.tls_serialize_detached().unwrap(), 1)
         .unwrap();
+    for user in ["dave", "erin"] {
+        p.serve_with_consent(
+            "mimi://other.example/u/alice",
+            user,
+            Some("mimi://other.example/r/room"),
+            1,
+        )
+        .unwrap();
+    }
     for n in 0..crate::store::MAX_QUEUE_WELCOMES {
         p.store
             .enqueue_welcome("dave", format!("old-{n}").as_bytes(), 1)
@@ -404,7 +413,8 @@ fn two_welcomes_on_one_last_resort_key_package_both_reach_the_user() {
         ("mimi://c.example/u/carol", &b"room-c"[..]),
     ] {
         assert_eq!(
-            p.serve_key_material("erin", 2).unwrap().as_deref(),
+            p.serve_with_consent(inviter, "erin", Some("mimi://other.example/r/room"), 2)
+                .as_deref(),
             Some(bytes.as_slice())
         );
         let inviter = Member::new(inviter);

@@ -6,6 +6,12 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: a KeyPackage served for one room puts its user only in rooms the user's consent covers. Each KeyPackage
+  served through keyMaterial is recorded with its requester and the room the request named. A Commit to a room this hub
+  hosts that adds the client of one of its users is refused unless that user's consent covers the room now; a Welcome
+  another hub's `notify` brings is dropped for a user whose consent does not cover its room; the hub's own fan-out
+  checks too. A KeyPackage never served through keyMaterial has its Welcome dropped. A client its own user adds is
+  exempt where the Commit names its committer. DIVERGENCES DIV-19 and DIV-23 say so.
 - DIVERGENCES: the tracked-room text says a Full GroupInfo that embeds a `ratchet_tree` extension is taken, though
   protocol-07's `HandshakeBundle` has the GroupInfo omit it, and that the reference implementation's hub refuses one.
 - mimihubd: a room whose tree the hub keeps takes a Commit that changes `app_components` (mls-extensions-11 §5.1),

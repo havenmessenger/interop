@@ -52,7 +52,8 @@ fn a_hosted_rooms_fan_out_names_the_room() {
     let bytes = key_package.tls_serialize_detached().unwrap();
     p.publish_key_package("erin", &bytes, 1).unwrap();
     assert_eq!(
-        p.serve_key_material("erin", 1).unwrap().as_deref(),
+        p.serve_with_consent(ALICE, "erin", Some(ROOM), 1)
+            .as_deref(),
         Some(bytes.as_slice()),
         "the hub serves Erin's KeyPackage, recording whose it is"
     );
@@ -90,7 +91,13 @@ fn a_notified_welcome_names_the_room_its_hub_named() {
     let key_package = erin.key_package();
     let bytes = key_package.tls_serialize_detached().unwrap();
     p.publish_key_package("erin", &bytes, 1).unwrap();
-    p.serve_key_material("erin", 1).unwrap();
+    p.serve_with_consent(
+        "mimi://other.example/u/alice",
+        "erin",
+        Some("mimi://other.example/r/theirs"),
+        1,
+    )
+    .unwrap();
     let alice = Member::new("mimi://other.example/u/alice");
     let mut group = alice.create_group(b"room");
     let (_commit, welcome, _) = group

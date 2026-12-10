@@ -52,6 +52,15 @@ async fn bob_is_welcomed(router: &Router, p: &SharedProvider) {
         .unwrap()
         .publish_key_package("bob", &bobs, now_unix())
         .unwrap();
+    p.lock()
+        .unwrap()
+        .serve_with_consent(
+            "mimi://other.example/u/alice",
+            "bob",
+            Some(ROOM),
+            now_unix(),
+        )
+        .unwrap();
     let welcome = FanoutMessage {
         protocol: mimi_core::protocol_wire::PROTOCOL_MLS10,
         timestamp: 1,
@@ -215,6 +224,15 @@ async fn a_welcome_then_a_message_in_one_body_reach_the_new_member() {
     p.lock()
         .unwrap()
         .publish_key_package("bob", &bobs, now_unix())
+        .unwrap();
+    p.lock()
+        .unwrap()
+        .serve_with_consent(
+            "mimi://other.example/u/alice",
+            "bob",
+            Some(ROOM),
+            now_unix(),
+        )
         .unwrap();
     let welcome = FanoutMessage {
         protocol: mimi_core::protocol_wire::PROTOCOL_MLS10,

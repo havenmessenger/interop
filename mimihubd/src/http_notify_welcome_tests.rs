@@ -81,6 +81,15 @@ async fn a_notified_welcome_is_queued_for_the_local_user_whose_key_package_it_na
         .unwrap()
         .publish_key_package("bob", &bobs, now_unix())
         .unwrap();
+    p.lock()
+        .unwrap()
+        .serve_with_consent(
+            "mimi://other.example/u/alice",
+            "bob",
+            Some(ROOM),
+            now_unix(),
+        )
+        .unwrap();
     let welcome = welcome_adding(&bobs);
     let body = FanoutMessage {
         protocol: mimi_core::protocol_wire::PROTOCOL_MLS10,

@@ -31,6 +31,13 @@ async fn a_notified_welcome_reaches_the_lane_user_with_its_tree() {
     {
         let p = lane.provider.lock().unwrap();
         p.publish_key_package("bob", &bobs, now_unix()).unwrap();
+        p.serve_with_consent(
+            "mimi://other.example/u/alice",
+            "bob",
+            Some(ROOM),
+            now_unix(),
+        )
+        .unwrap();
         let users = p
             .deliver_notified_welcome_to(
                 ROOM,
@@ -74,6 +81,13 @@ async fn the_compatibility_fetch_hands_out_the_welcome_alone() {
     let welcome = welcome_adding(&bobs);
     let p = lane.provider.lock().unwrap();
     p.publish_key_package("bob", &bobs, now_unix()).unwrap();
+    p.serve_with_consent(
+        "mimi://other.example/u/alice",
+        "bob",
+        Some(ROOM),
+        now_unix(),
+    )
+    .unwrap();
     p.deliver_notified_welcome_to(ROOM, &[welcome.clone(), tree_option()].concat(), now_unix())
         .unwrap();
     assert_eq!(p.take_local_welcome("bob").unwrap(), Some(welcome));

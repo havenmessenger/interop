@@ -800,6 +800,19 @@ provider grant is read against the requester URI's domain, which any peer naming
 requester of a revoke (`consent_revoke_notifies`, off: "typically not communicated"), keeping decisions when a user opts
 out (`consent_kept_at_opt_out`, off), and how long a request stays pending (`consent_request_days`, 30).
 
+A KeyPackage served for one room puts its user only in rooms the user's consent covers. protocol-07 §5.2 has a
+keyMaterial request name the room the KeyPackage is intended for, "as the target may have only granted consent for a
+specific room", and says nothing about the Welcome that spends it. This hub records each KeyPackage it serves with its
+requester and the room the request named, and checks the room again wherever a Welcome for that KeyPackage reaches the
+user: a Commit to a room this hub hosts that adds the user's client is refused ("a client is added to a room its user's
+consent does not cover"), a Welcome another hub's `notify` brings is dropped for that user (the others it names still
+get theirs), and this hub's own fan-out checks again. Consent is read at that moment, so a revoke between the fetch and
+the Welcome drops it. A client its own user adds needs no consent where the Commit is seen; elsewhere a user's own
+further client fetches its KeyPackage through keyMaterial for the user itself, which covers any room. A KeyPackage this
+hub never served through keyMaterial has no requester to check, so its Welcome is dropped and logged. When a Welcome is
+dropped for a room another hub hosts, the Commit still stands there: the user's client never joins, and the room keeps a
+leaf nobody uses until a member removes it.
+
 How the lane hands a user what the hub holds for them is the provider's choice too, and the lane offers two (`mimihubd/README.md`, "Delivering to your server: push or pull"). Per-user inboxes, the default, are read with `inboxFetch` and `inboxAck`. The provider event stream is one sequence of Welcomes, room messages and consent changes for every user of the provider, each with a `seq`. The provider's server reads it by pull (`events/wait`, `events/fetch`, `events/ack`, signed for the provider rather than a user) or has the hub push it to the server's URL. Push and pull carry the same events in the same order and share one cursor, and the hub's tests play one scenario through both and require the same events from each. Neither is a MIMI route: protocol-07 has a hub notify another provider's hub, and leaves how a provider's own server receives what is for its users to that provider.
 
 A known gap in the hub's framing check. In a room whose ratchet tree the hub keeps, `submitMessage` refuses a message
@@ -874,6 +887,9 @@ With reuse on, a claimed last-resort KeyPackage stays stored to be handed out ag
 mapped to its user, so every Welcome sent for it reaches the user (protocol-07 §5.2's association of the ref with the
 target client is kept, not deleted after the first Welcome). With it off, the KeyPackage is deleted when it is claimed,
 and the ref still routes the one Welcome sent for it.
+
+With reuse on, a reused last-resort KeyPackage has several serve records, and any of them whose requester's consent
+covers the room covers the Welcome (DIV-19): the hub cannot tell which requester made the Commit.
 
 Limits of reuse. It is what RFC 9420 §16.8 warns "can lead to replay attacks": every group that adds the user through
 the last-resort KeyPackage encrypts its Welcome to the same init key, and the client holds that private key until it
