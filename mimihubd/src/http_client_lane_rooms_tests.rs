@@ -215,7 +215,7 @@ async fn a_leave_on_the_lane_is_its_senders_own() {
 #[tokio::test]
 async fn a_did_webvh_room_seeds_through_the_lanes_update() {
     use crate::didwebvh_fixtures::{
-        app_components, commit, group_with, head_of, heads, record, Change, APP_COMPONENTS,
+        commit, group_with, head_of, heads, record, Change, APP_COMPONENTS,
     };
     use crate::mls_fixtures::Member;
     use crate::room_tree::PARTICIPANT_LIST_COMPONENT;

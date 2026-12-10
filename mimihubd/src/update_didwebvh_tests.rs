@@ -12,7 +12,7 @@ use openmls::prelude::MlsGroup;
 
 use crate::client_lane_rooms::{LaneRoomProfile, ROLE_ADMIN, ROLE_MEMBER};
 use crate::didwebvh_fixtures::{
-    app_components, commit, group_with, head_of, heads, record, Change, APP_COMPONENTS,
+    commit, group_with, head_of, heads, record, Change, APP_COMPONENTS,
 };
 use crate::mls_fixtures::Member;
 use crate::peer::PeerIdentity;

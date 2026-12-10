@@ -815,7 +815,7 @@ impl Provider {
             }
         }
         // A change to which components every member must list, held to its meaning on the tree after it; then the
-        // components its leaves must list (mls-extensions-11 §5), held to what the Commit changes.
+        // components its new and renewed leaves must list and the state it newly holds (mls-extensions-11 §5).
         let components_refused = |missing: crate::leaf_components::Missing| {
             eprintln!(
                 "[mimihubd] {room_uri}: component {:#06x}: {}",
@@ -827,27 +827,25 @@ impl Provider {
                 UpdateRefusal::Invalid(missing.why),
             )
         };
-        let change =
-            crate::app_components_update::change(group.group_context(), staged.group_context());
-        let newly =
-            crate::leaf_components::newly_required(group.group_context(), staged.group_context());
-        if change.is_some() || !newly.is_empty() {
+        if let Some(change) =
+            crate::app_components_update::change(group.group_context(), staged.group_context())
+        {
             let after = self.group_after(tracking, commit).ok_or_else(|| {
                 refused(
-                    "the hub could not build the room's tree after it to check the components its leaves list",
+                    "the hub could not build the room's tree after it to check its app_components change",
                     sender_provider.clone(),
                     UpdateRefusal::Store,
                 )
             })?;
             let indexes: Vec<_> = after.members().map(|member| member.index).collect();
-            let leaves = || indexes.iter().filter_map(|index| after.leaf(*index));
-            if let Some(change) = &change {
-                crate::app_components_update::check(change, staged.group_context(), leaves())
-                    .map_err(|(why, component)| {
-                        components_refused(crate::leaf_components::Missing { why, component })
-                    })?;
-            }
-            crate::leaf_components::check_members(&newly, leaves()).map_err(components_refused)?;
+            crate::app_components_update::check(
+                &change,
+                staged.group_context(),
+                indexes.into_iter().filter_map(|index| after.leaf(index)),
+            )
+            .map_err(|(why, component)| {
+                components_refused(crate::leaf_components::Missing { why, component })
+            })?;
         }
         crate::leaf_components::check_commit(group.group_context(), &staged)
             .map_err(components_refused)?;
@@ -1107,20 +1105,28 @@ impl Provider {
                 .map(|member| (member.credential, member.signature_key)),
         )
         .map_err(Some)?;
+        // A room's first Commit (from epoch 0) is held to every §5 rule: its creator chose all it holds. A later seed is
+        // an existing room's, whose members already live with what it holds, so a gap there is logged, not refused, and
+        // each later Commit is held to what it changes.
         let indexes: Vec<_> = candidate.members().map(|member| member.index).collect();
-        crate::leaf_components::check_seed(
+        if let Err(missing) = crate::leaf_components::check_seed(
             candidate.group_context(),
             indexes
                 .into_iter()
                 .filter_map(|index| candidate.leaf(index)),
-        )
-        .map_err(|missing| {
+        ) {
+            let first = commit_epoch == 0;
             eprintln!(
-                "[mimihubd] {room_uri}: a seed's component {:#06x}: {}",
-                missing.component, missing.why
+                "[mimihubd] {room_uri}: a seed at epoch {} {}: component {:#06x}: {}",
+                commit_epoch + 1,
+                if first { "refused" } else { "taken with a gap" },
+                missing.component,
+                missing.why
             );
-            Some(missing.why)
-        })?;
+            if first {
+                return Err(Some(missing.why));
+            }
+        }
         if let Some(passed) = passed {
             eprintln!(
                 "[mimihubd] {room_uri}: a seed at epoch {} from {provider} passed the did_webvh rules ({passed})",

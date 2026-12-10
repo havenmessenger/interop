@@ -106,6 +106,40 @@ fn tracked_room_with(
     extra: &[(u16, Vec<u8>)],
     leaves: Option<(&[u16], &[u16])>,
 ) -> Room {
+    let room = room_with(roles, extra, leaves);
+    seed_at(p, &room, 0);
+    assert!(
+        p.room_tracking(ROOM).unwrap().is_some(),
+        "the room is tracked"
+    );
+    room
+}
+
+/// The hub is handed `room`'s group as a seed: the GroupInfo after the Commit from `commit_epoch` and the full tree.
+fn seed_at(p: &Provider, room: &Room, commit_epoch: u64) {
+    let tree = room
+        .group
+        .export_ratchet_tree()
+        .tls_serialize_detached()
+        .unwrap();
+    p.seed_room_tree(
+        ROOM,
+        commit_epoch,
+        Some(&PeerIdentity::signed("example.com")),
+        &GroupInfoOption {
+            representation: GroupInfoRepresentation::Full,
+            payload: group_info_after(&room.group, &room.alice),
+        },
+        &[&[1u8][..], &tree].concat(),
+    );
+}
+
+/// [`tracked_room_with`]'s room, built and not seeded.
+fn room_with(
+    roles: Option<&[Role]>,
+    extra: &[(u16, Vec<u8>)],
+    leaves: Option<(&[u16], &[u16])>,
+) -> Room {
     let alice = Member::new(ALICE);
     let bob = Member::new(BOB);
     let mut components = vec![(
@@ -126,24 +160,6 @@ fn tracked_room_with(
         ),
         None => add_and_join(&mut group, &alice, &bob),
     };
-    let tree = group
-        .export_ratchet_tree()
-        .tls_serialize_detached()
-        .unwrap();
-    p.seed_room_tree(
-        ROOM,
-        0,
-        Some(&PeerIdentity::signed("example.com")),
-        &GroupInfoOption {
-            representation: GroupInfoRepresentation::Full,
-            payload: group_info_after(&group, &alice),
-        },
-        &[&[1u8][..], &tree].concat(),
-    );
-    assert!(
-        p.room_tracking(ROOM).unwrap().is_some(),
-        "the room is tracked"
-    );
     Room {
         alice,
         bob,
@@ -584,3 +600,6 @@ mod key_rotation;
 
 #[path = "app_components_update_tests.rs"]
 mod app_components_update;
+
+#[path = "leaf_components_tests.rs"]
+mod leaf_components;

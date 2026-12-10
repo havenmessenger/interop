@@ -7,11 +7,13 @@
 //!
 //! A Commit is held to what it changes, never to what the room already lived with:
 //! - each leaf it adds or renews lists every component the resulting GroupContext requires;
-//! - each member of the resulting tree lists every component the Commit newly requires;
-//! - the resulting GroupContext names every component it newly holds.
+//! - the resulting GroupContext names every component it newly holds;
+//! - each member of the resulting tree lists every component it newly requires (`app_components_update`; a `safe_aad`
+//!   change is not read by this hub).
 //!
 //! A room that already holds a leaf missing a requirement, or state for a component it doesn't name, takes every other
-//! Commit as before, so no room is left unable to move on. A seed is held to all three in full.
+//! Commit as before, so no room is left unable to move on. A room's first Commit is held to all of them in full; a later
+//! seed of an existing room logs a gap and is taken.
 
 use mimi_core::app_components::{
     decode_component_ids, unnamed_components, unsupported_components, APP_COMPONENTS, SAFE_AAD,
@@ -110,32 +112,6 @@ fn new_leaf_missing(
         })
 }
 
-/// What a Commit newly requires, per list: in the resulting GroupContext's list and not in the one before.
-pub(crate) struct NewlyRequired {
-    pub(crate) app_components: Vec<u16>,
-    pub(crate) safe_aad: Vec<u16>,
-}
-
-impl NewlyRequired {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.app_components.is_empty() && self.safe_aad.is_empty()
-    }
-}
-
-pub(crate) fn newly_required(before: &GroupContext, after: &GroupContext) -> NewlyRequired {
-    let new = |list: u16| {
-        let was = required(before, list);
-        required(after, list)
-            .into_iter()
-            .filter(|id| !was.contains(id) && *id != APP_COMPONENTS && *id != SAFE_AAD)
-            .collect()
-    };
-    NewlyRequired {
-        app_components: new(APP_COMPONENTS),
-        safe_aad: new(SAFE_AAD),
-    }
-}
-
 /// A tracked Commit's checks that need only the Commit: its new leaves against the resulting GroupContext, and the
 /// components the resulting GroupContext newly holds unnamed.
 pub(crate) fn check_commit(before: &GroupContext, staged: &StagedCommit) -> Result<(), Missing> {
@@ -156,17 +132,6 @@ pub(crate) fn check_commit(before: &GroupContext, staged: &StagedCommit) -> Resu
         });
     }
     Ok(())
-}
-
-/// Every leaf of the resulting tree lists what the Commit newly requires.
-pub(crate) fn check_members<'a>(
-    newly: &NewlyRequired,
-    leaves_after: impl Iterator<Item = &'a LeafNode>,
-) -> Result<(), Missing> {
-    leaves_after
-        .filter_map(|leaf| leaf_missing(leaf, &newly.app_components, &newly.safe_aad))
-        .next()
-        .map_or(Ok(()), Err)
 }
 
 /// A seed's checks, in full: every leaf lists what the GroupContext requires, and the GroupContext names every
@@ -191,7 +156,3 @@ pub(crate) fn check_seed<'a>(
         None => Ok(()),
     }
 }
-
-#[cfg(test)]
-#[path = "leaf_components_tests.rs"]
-mod tests;
