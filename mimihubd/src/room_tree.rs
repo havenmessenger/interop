@@ -814,28 +814,43 @@ impl Provider {
                 );
             }
         }
-        // A change to which components every member must list, held to its meaning on the tree after it.
-        if let Some(change) =
-            crate::app_components_update::change(group.group_context(), staged.group_context())
-        {
+        // A change to which components every member must list, held to its meaning on the tree after it; then the
+        // components its leaves must list (mls-extensions-11 §5), held to what the Commit changes.
+        let components_refused = |missing: crate::leaf_components::Missing| {
+            eprintln!(
+                "[mimihubd] {room_uri}: component {:#06x}: {}",
+                missing.component, missing.why
+            );
+            refused(
+                missing.why,
+                sender_provider.clone(),
+                UpdateRefusal::Invalid(missing.why),
+            )
+        };
+        let change =
+            crate::app_components_update::change(group.group_context(), staged.group_context());
+        let newly =
+            crate::leaf_components::newly_required(group.group_context(), staged.group_context());
+        if change.is_some() || !newly.is_empty() {
             let after = self.group_after(tracking, commit).ok_or_else(|| {
                 refused(
-                    "the hub could not build the room's tree after it to check its app_components change",
+                    "the hub could not build the room's tree after it to check the components its leaves list",
                     sender_provider.clone(),
                     UpdateRefusal::Store,
                 )
             })?;
             let indexes: Vec<_> = after.members().map(|member| member.index).collect();
-            crate::app_components_update::check(
-                &change,
-                staged.group_context(),
-                indexes.into_iter().filter_map(|index| after.leaf(index)),
-            )
-            .map_err(|(why, component)| {
-                eprintln!("[mimihubd] {room_uri}: component {component:#06x}: {why}");
-                refused(why, sender_provider.clone(), UpdateRefusal::Invalid(why))
-            })?;
+            let leaves = || indexes.iter().filter_map(|index| after.leaf(*index));
+            if let Some(change) = &change {
+                crate::app_components_update::check(change, staged.group_context(), leaves())
+                    .map_err(|(why, component)| {
+                        components_refused(crate::leaf_components::Missing { why, component })
+                    })?;
+            }
+            crate::leaf_components::check_members(&newly, leaves()).map_err(components_refused)?;
         }
+        crate::leaf_components::check_commit(group.group_context(), &staged)
+            .map_err(components_refused)?;
         let had_roles_list = app_data(group.group_context(), ROLES_LIST_COMPONENT).is_some();
         Ok(StagedRoomCommit {
             group,
@@ -1092,6 +1107,20 @@ impl Provider {
                 .map(|member| (member.credential, member.signature_key)),
         )
         .map_err(Some)?;
+        let indexes: Vec<_> = candidate.members().map(|member| member.index).collect();
+        crate::leaf_components::check_seed(
+            candidate.group_context(),
+            indexes
+                .into_iter()
+                .filter_map(|index| candidate.leaf(index)),
+        )
+        .map_err(|missing| {
+            eprintln!(
+                "[mimihubd] {room_uri}: a seed's component {:#06x}: {}",
+                missing.component, missing.why
+            );
+            Some(missing.why)
+        })?;
         if let Some(passed) = passed {
             eprintln!(
                 "[mimihubd] {room_uri}: a seed at epoch {} from {provider} passed the did_webvh rules ({passed})",

@@ -29,7 +29,7 @@ fn bobs_group(components: Vec<(u16, Vec<u8>)>) -> MlsGroup {
         PARTICIPANT_LIST_COMPONENT,
         encode_participant_list_data(&list).unwrap(),
     ));
-    let mut group = alice.create_group_with(b"mimi://hub.example/r/lounge", &components);
+    let mut group = alice.create_group_exactly(b"mimi://hub.example/r/lounge", &components);
     add_and_join(&mut group, &alice, &bob)
 }
 

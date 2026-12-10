@@ -43,6 +43,7 @@ mod hosted_untracked;
 pub mod http;
 pub mod identifier_search;
 pub mod key_material_proxy;
+mod leaf_components;
 mod list_leaves;
 #[cfg(test)]
 mod mls_fixtures;

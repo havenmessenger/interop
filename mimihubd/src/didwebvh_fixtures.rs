@@ -337,6 +337,8 @@ pub(crate) fn group_requiring(
         .ciphersuite(crate::mls_fixtures::SUITE)
         .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
         .capabilities(creator.leaf_capabilities())
+        .with_leaf_node_extensions(crate::mls_fixtures::leaf_extensions())
+        .unwrap()
         .with_group_context_extensions(
             Extensions::from_vec(vec![required, dictionary(components)]).unwrap(),
         )

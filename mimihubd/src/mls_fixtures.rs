@@ -104,10 +104,12 @@ impl Member {
         }
     }
 
-    /// A KeyPackage for this member to be added with, advertising the app data dictionary and AppDataUpdate.
+    /// A KeyPackage for this member to be added with, advertising the app data dictionary and AppDataUpdate, its leaf
+    /// listing [`leaf_components`].
     pub(crate) fn key_package(&self) -> KeyPackage {
         KeyPackage::builder()
             .leaf_node_capabilities(self.leaf_capabilities())
+            .leaf_node_extensions(leaf_extensions())
             .build(SUITE, &self.provider, &self.signer, self.credential.clone())
             .unwrap()
             .key_package()
@@ -134,6 +136,7 @@ impl Member {
     pub(crate) fn key_package_bundle(&self) -> KeyPackageBundle {
         KeyPackage::builder()
             .leaf_node_capabilities(self.leaf_capabilities())
+            .leaf_node_extensions(leaf_extensions())
             .build(SUITE, &self.provider, &self.signer, self.credential.clone())
             .unwrap()
     }
@@ -143,35 +146,61 @@ impl Member {
         self.create_group_with(group_id, &[])
     }
 
-    /// As [`Self::create_group`], with `components` (id, value) in the GroupContext's app data dictionary.
+    /// As [`Self::create_group`], with `components` (id, value) in the GroupContext's app data dictionary. Unless
+    /// `components` sets `app_components` (0x0001) itself, the GroupContext's `app_components` names every component
+    /// it holds, as mls-extensions-11 §5 requires of a valid GroupContext.
     pub(crate) fn create_group_with(
         &self,
         group_id: &[u8],
         components: &[(u16, Vec<u8>)],
     ) -> MlsGroup {
-        self.create_group_listing(group_id, components, None)
+        self.create_group_named(group_id, components, true, None)
     }
 
-    /// As [`Self::create_group_with`], the creator's leaf's `app_components` naming `leaf_ids` when given.
+    /// As [`Self::create_group_with`], the creator's leaf's `app_components` naming `leaf_ids` when given (else
+    /// [`leaf_components`]).
     pub(crate) fn create_group_listing(
         &self,
         group_id: &[u8],
         components: &[(u16, Vec<u8>)],
         leaf_ids: Option<&[u16]>,
     ) -> MlsGroup {
+        self.create_group_named(group_id, components, true, leaf_ids)
+    }
+
+    /// As [`Self::create_group_with`], with exactly `components` and no `app_components` added: a GroupContext that may
+    /// hold state it does not name, as a client that ignores mls-extensions-11 §5 makes it.
+    pub(crate) fn create_group_exactly(
+        &self,
+        group_id: &[u8],
+        components: &[(u16, Vec<u8>)],
+    ) -> MlsGroup {
+        self.create_group_named(group_id, components, false, None)
+    }
+
+    fn create_group_named(
+        &self,
+        group_id: &[u8],
+        components: &[(u16, Vec<u8>)],
+        name_them: bool,
+        leaf_ids: Option<&[u16]>,
+    ) -> MlsGroup {
         let mut builder = MlsGroupCreateConfig::builder()
             .ciphersuite(SUITE)
             .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
-            .capabilities(self.leaf_capabilities());
-        if let Some(ids) = leaf_ids {
-            builder = builder
-                .with_leaf_node_extensions(leaf_naming_components(ids))
-                .unwrap();
-        }
+            .capabilities(self.leaf_capabilities())
+            .with_leaf_node_extensions(
+                leaf_ids.map_or_else(leaf_extensions, leaf_naming_components),
+            )
+            .unwrap();
         if !components.is_empty() {
             let mut dictionary = AppDataDictionary::new();
             for (id, value) in components {
                 let _ = dictionary.insert(*id, value.clone());
+            }
+            if name_them && !components.iter().any(|(id, _)| *id == 0x0001) {
+                let named: Vec<u16> = components.iter().map(|(id, _)| *id).collect();
+                let _ = dictionary.insert(0x0001, crate::didwebvh_fixtures::app_components(&named));
             }
             builder = builder.with_group_context_extensions(
                 Extensions::single(Extension::AppDataDictionary(
@@ -190,6 +219,20 @@ impl Member {
         )
         .unwrap()
     }
+}
+
+/// The components every fixture leaf lists in its `app_components`, as a conforming MIMI client's leaf does
+/// (mls-extensions-11 §5): the participant list, room metadata, operational policy, roles list and base room policy
+/// (0x0022-0x0025, 0x0027), and the `did_webvh_heads` record.
+pub(crate) fn leaf_components() -> Vec<u16> {
+    let mut ids = vec![0x0022, 0x0023, 0x0024, 0x0025, 0x0027];
+    ids.extend(crate::didwebvh_rules::heads_component());
+    ids
+}
+
+/// A leaf's extensions listing [`leaf_components`].
+pub(crate) fn leaf_extensions() -> Extensions<LeafNode> {
+    leaf_naming_components(&leaf_components())
 }
 
 /// A leaf's extensions whose `app_components` (component 0x0001) names `ids`.
@@ -352,6 +395,7 @@ pub(crate) fn external_commit(
         .leaf_node_parameters(
             LeafNodeParameters::builder()
                 .with_capabilities(capabilities())
+                .with_extensions(leaf_extensions())
                 .build(),
         )
         .load_psks(joiner.provider.storage())
@@ -395,6 +439,7 @@ pub(crate) fn external_commit_updating(
         .leaf_node_parameters(
             LeafNodeParameters::builder()
                 .with_capabilities(capabilities())
+                .with_extensions(leaf_extensions())
                 .build(),
         );
     for (component, update, _) in updates {
