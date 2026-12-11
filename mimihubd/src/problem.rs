@@ -222,6 +222,14 @@ pub const NOT_AN_APPLICATION_MESSAGE: ProblemType = ProblemType {
     detail: "submitMessage takes a PrivateMessage carrying application content (RFC 9420 §6). A Commit or a proposal goes to update.",
 };
 
+/// A message for a room that franks, carrying no franking tag.
+pub const FRANKING_TAG_MISSING: ProblemType = ProblemType {
+    anchor: "franking-tag-missing",
+    title: "The message carries no franking tag",
+    status: StatusCode::BAD_REQUEST,
+    detail: "The room names this hub's franking agent, so every message carries a franking tag in its Safe AAD (frank_aad). Nothing was delivered.",
+};
+
 /// A KeyPackage whose credential is of a type this hub does not read, so it names no user to bind it to.
 pub const CREDENTIAL_NOT_SUPPORTED: ProblemType = ProblemType {
     anchor: "credential-not-supported",
@@ -231,13 +239,14 @@ pub const CREDENTIAL_NOT_SUPPORTED: ProblemType = ProblemType {
 };
 
 /// Every problem type, for the page check and the fallback.
-pub const ALL: [&ProblemType; 25] = [
+pub const ALL: [&ProblemType; 26] = [
     &CLIENT_NOT_AUTHENTICATED,
     &CLIENT_RATE_LIMITED,
     &DELIVERY_MODE,
     &ACK_PAST_END,
     &GROUP_MISMATCH,
     &NOT_AN_APPLICATION_MESSAGE,
+    &FRANKING_TAG_MISSING,
     &CREDENTIAL_NOT_SUPPORTED,
     &KEY_MATERIAL_RATE_LIMITED,
     &NO_LOCAL_MEMBER,

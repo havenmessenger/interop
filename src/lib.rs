@@ -30,6 +30,7 @@ pub mod consent;
 pub mod content;
 pub mod delivery_public;
 pub mod external;
+pub mod franking;
 pub mod gate;
 pub mod group_info_wire;
 pub mod key_material_request;

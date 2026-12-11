@@ -9,12 +9,15 @@ use openmls::prelude::{ContentType, GroupId};
 use crate::Provider;
 
 /// What became of a submitted application message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Acceptance {
     /// Fanned out to every other local member and every other provider with a participant, at `accepted_timestamp`: the
     /// hub time, in milliseconds from the UNIX epoch, the fanned copy to each provider carries (protocol §5.4's
-    /// `accepted_timestamp`).
-    Accepted { accepted_timestamp: u64 },
+    /// `accepted_timestamp`). In a room that franks, `frank` is the hub's frank of it, which every copy carries too.
+    Accepted {
+        accepted_timestamp: u64,
+        frank: Option<mimi_core::protocol_wire::Frank>,
+    },
     /// Not taken: the sender may not send here, or the message is empty or larger than one queued item. Nothing is
     /// queued.
     Refused,
@@ -25,13 +28,18 @@ pub enum Acceptance {
     /// application content (a PublicMessage, a Commit or a proposal, or bytes that are no MLS message). Nothing is
     /// queued.
     NotApplication,
+    /// Not taken: the room franks its messages (its GroupContext names one of this hub's franking agents), and this one
+    /// carries no franking tag in its Safe AAD, so the hub cannot frank it and every member would find it unverified
+    /// (protocol-07 §5.4.1.2). Nothing is queued.
+    Untagged,
     /// The fan-out failed on a store error, the hub's own fault: never reported as accepted.
     Failed,
 }
 
 impl Provider {
-    /// Accept `message` from `sender` into `room_uri` and fan it out. [`Acceptance::Refused`] (nothing queued) when the
-    /// sender is not an active participant whose role may send, or the message is empty or larger than one queued item;
+    /// Accept `message` from `sender` into `room_uri` and fan it out, franked in a room that franks. [`Acceptance::Refused`]
+    /// (nothing queued) when the sender is not an active participant whose role may send, or the message is empty or
+    /// larger than one queued item; [`Acceptance::Untagged`] when the room franks and the message carries no franking tag;
     /// [`Acceptance::Failed`] when the fan-out fails on a store error, so a sender is never told a message was taken
     /// that was not queued.
     ///
@@ -72,10 +80,30 @@ impl Provider {
                 return Acceptance::Failed;
             }
         }
-        let fanout = self.fan_out_application(room_uri, sender, message, now_unix);
+        let franking = match self.room_franking(room_uri) {
+            Ok(franking) => franking,
+            Err(error) => {
+                eprintln!(
+                    "[mimihubd] submitMessage: cannot read the room's franking agent: {error}"
+                );
+                return Acceptance::Failed;
+            }
+        };
+        let frank_with = match franking {
+            None => None,
+            Some(agent) => match mimi_core::franking::franking_tag(message) {
+                Ok(Some(tag)) => Some((agent, tag)),
+                Ok(None) | Err(_) => {
+                    eprintln!("[mimihubd] submitMessage: notAllowed (the room franks its messages, and this one carries no franking tag)");
+                    return Acceptance::Untagged;
+                }
+            },
+        };
+        let fanout = self.fan_out_application(room_uri, sender, message, frank_with, now_unix);
         let outcome = match &fanout {
             Ok(report) => Acceptance::Accepted {
                 accepted_timestamp: report.timestamp,
+                frank: report.frank.clone(),
             },
             Err(_) => Acceptance::Failed,
         };

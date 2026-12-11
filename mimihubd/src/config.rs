@@ -49,6 +49,7 @@ const KNOWN_KEYS: &[&str] = &[
     "signing_key",
     "signing_selector",
     "hub_mls_key",
+    "franking_keys",
 ];
 
 /// The settings this daemon takes from env vars, also loadable from a TOML file. Field names match the env var suffix in lowercase (`MIMI_PROVIDER_DOMAIN` ->
@@ -119,6 +120,9 @@ pub struct ConfigFile {
     pub signing_selector: Option<String>,
     /// The file holding the hub's own MLS signing key (a base64 32-byte Ed25519 seed), which signs GroupInfoResponses.
     pub hub_mls_key: Option<String>,
+    /// The file holding the hub's franking keys (TOML, readable by the hub alone), which frank messages in the rooms
+    /// that name this hub's franking agent.
+    pub franking_keys: Option<String>,
 }
 
 /// `MIMI_LANE_DELIVERY`: `events` delivers through the provider event stream, `inbox` or no value through per-user
@@ -205,6 +209,7 @@ impl ConfigFile {
             "signing_key" => self.signing_key.as_ref(),
             "signing_selector" => self.signing_selector.as_ref(),
             "hub_mls_key" => self.hub_mls_key.as_ref(),
+            "franking_keys" => self.franking_keys.as_ref(),
             _ => None,
         }
     }
@@ -456,6 +461,11 @@ pub fn resolve_all(file: Option<&ConfigFile>) -> Resolved {
     m.insert(
         "MIMI_HUB_MLS_KEY",
         resolve("MIMI_HUB_MLS_KEY", "hub_mls_key", file, None),
+    );
+    // No default: without it the hub franks nothing, and refuses a room that names a franking agent.
+    m.insert(
+        "MIMI_FRANKING_KEYS",
+        resolve("MIMI_FRANKING_KEYS", "franking_keys", file, None),
     );
     m
 }

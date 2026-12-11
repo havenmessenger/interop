@@ -36,6 +36,7 @@ pub mod event_push;
 pub mod external_join;
 pub mod fanout;
 pub mod follower;
+pub mod franking;
 pub mod group_info_endpoint;
 pub mod group_store;
 mod held_update;
@@ -233,6 +234,9 @@ pub struct Provider {
     peer_access: Option<std::sync::Arc<peer_directory::PeerAccess>>,
     /// The hub's own MLS key and credential, which sign a GroupInfoResponse as its `hub_sender` (`group_info_endpoint`).
     hub_signer: Option<std::sync::Arc<mimi_core::group_info_wire::HubSigner>>,
+    /// The hub's franking keys (`MIMI_FRANKING_KEYS`, `franking.rs`); without them it franks nothing, and refuses a room
+    /// that names a franking agent.
+    franking: Option<std::sync::Arc<franking::FrankingKeys>>,
     /// Whether a claimed last-resort KeyPackage stays to be handed out again (`MIMI_LAST_RESORT_REUSE`; off by default,
     /// so it is handed out once, as protocol-07 §5.2 has key material; DIVERGENCES DIV-23).
     last_resort_reuse: bool,
@@ -305,6 +309,7 @@ impl Provider {
             outbox_waker: None,
             peer_access: None,
             hub_signer: None,
+            franking: None,
             last_resort_reuse: false,
             key_material_cap: client_lane_relay::PeerKeyMaterialCap::default(),
         })
@@ -320,6 +325,7 @@ impl Provider {
             outbox_waker: None,
             peer_access: None,
             hub_signer: None,
+            franking: None,
             last_resort_reuse: false,
             key_material_cap: client_lane_relay::PeerKeyMaterialCap::default(),
         })

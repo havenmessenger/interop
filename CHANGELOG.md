@@ -6,6 +6,20 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: the hub franks (protocol-07 §5.4.1.2). With `MIMI_FRANKING_KEYS`, a TOML file readable by the hub alone
+  holding dated HMAC keys and franking agents' Ed25519 seeds, every application message accepted in a room it hosts
+  whose GroupContext names one of its agents is franked: the sender's answer (wire and lane) and every copy, local and
+  fanned out, carry the same `Frank` and acceptance time. In such a room a message without a franking tag is refused
+  (`notAllowed`, lane 400 `franking-tag-missing`). A seeding GroupInfo naming an agent that is not this hub's, or this
+  hub's without `frank_aad` in `safe_aad`, is refused, and a hub without franking keys refuses every agent. The lane's
+  new `frankingAgent` answers the agent a founding client names. No key is written to the store or a log, and a key
+  file others can read stops the start. DIVERGENCES DIV-9 closes for these rooms; abuse-report validation (DIV-8)
+  is still to come.
+- mimi-core: `franking` reads a message's franking tag from its Safe AAD and encodes `FrankingAgentData`,
+  `ServerFrankingContext` and `FrankingIntegrityTBS`; `FanoutMessage::application_franked` carries a Frank.
+- mimihubd: `fan_out_application` takes the room's agent and the message's tag, and `submit::Acceptance::Accepted`
+  carries the frank (an API change for callers of either).
+
 - mimihubd: a room message reaches the lane user with what the room's hub said when it accepted it. `inboxFetch`'s
   message items and the event stream's message events carry `accepted_timestamp`, the FanoutMessage `timestamp` in
   milliseconds, and, for an application message a franking hub `notify`d, `frank`, the encoded `Frank` as that hub sent

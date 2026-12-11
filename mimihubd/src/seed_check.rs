@@ -12,7 +12,8 @@
 //! this Commit changes them by value, and the participant list as the hub's list after this Commit's own
 //! participant-list updates (a room with participants needs one). Anything else is refused and nothing changes. A room the hub holds no policy for seeds as
 //! before. A room's creator is in its group's list from its creation, so a room the hub lists no one for before its
-//! first Commit has the creator alone before it. The GroupInfo's signature is checked when the seed is made; this check only refuses.
+//! first Commit has the creator alone before it. A GroupContext naming a franking agent names this hub's own
+//! (`franking.rs`). The GroupInfo's signature is checked when the seed is made; this check only refuses.
 
 use mimi_core::commit_wire::DecodedCommit;
 use mimi_core::participant_list::{
@@ -67,6 +68,9 @@ impl Provider {
             return Ok(());
         };
         let context = info.group_context();
+        // A room names no franking agent, or this hub's own: only the hub's agent can frank its messages.
+        self.check_franking_agent(context)
+            .map_err(|why| UpdateRefusal::Policy(why.why()))?;
 
         // What the Commit sets by value; the table path checks these are the committer's to set.
         let mut roles = None;

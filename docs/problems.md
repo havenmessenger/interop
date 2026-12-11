@@ -133,6 +133,19 @@ A `submitMessage` carried something other than an application message as RFC 942
 PrivateMessage whose content type is `application`. A PublicMessage, a Commit, a proposal, or bytes that are no MLS
 message are refused and delivered to no one. A Commit or a proposal goes to `update`.
 
+## franking-tag-missing
+
+| field | value |
+|---|---|
+| `type` | `https://github.com/havenmessenger/interop/blob/main/docs/problems.md#franking-tag-missing` |
+| `title` | The message carries no franking tag |
+| `status` | 400 |
+
+A `submitMessage` for a room whose GroupContext names this hub's franking agent carried no franking tag: the Safe AAD of
+its PrivateMessage has no `frank_aad` item (protocol-07 §5.4.1.1). The hub franks every message in such a room and
+cannot frank one without a tag, and its members would find it unverified, so it is refused and delivered to no one. The
+wire path answers `notAllowed`.
+
 ## credential-not-supported
 
 | field | value |

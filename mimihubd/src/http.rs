@@ -586,15 +586,17 @@ async fn submit_message_wire(
     // The response has no code for the hub's own failure, so a store error is answered at the HTTP layer instead.
     let outcome =
         match g.accept_application_message(&room_id, sending_uri, &req.app_message, now_unix()) {
-            crate::submit::Acceptance::Accepted { accepted_timestamp } => {
-                SubmitMessageResponse::Accepted {
-                    accepted_timestamp,
-                    frank: None,
-                }
-            }
+            crate::submit::Acceptance::Accepted {
+                accepted_timestamp,
+                frank,
+            } => SubmitMessageResponse::Accepted {
+                accepted_timestamp,
+                frank,
+            },
             crate::submit::Acceptance::Refused
             | crate::submit::Acceptance::WrongGroup
-            | crate::submit::Acceptance::NotApplication => SubmitMessageResponse::NotAllowed,
+            | crate::submit::Acceptance::NotApplication
+            | crate::submit::Acceptance::Untagged => SubmitMessageResponse::NotAllowed,
             crate::submit::Acceptance::Failed => return crate::problem::INTERNAL_ERROR.response(),
         };
     (StatusCode::OK, outcome.encode()).into_response()

@@ -12,7 +12,8 @@
 //!   of the users the Commit adds. A local new member gets it in its own queue. The submitter's provider is not skipped.
 //! - **Held leave proposals**, when they are held: the first proposal with the others as `moreProposals`, exactly as
 //!   the bundle carried them.
-//! - **An application message**, to every other participant's provider, with no `frank`.
+//! - **An application message**, to every other participant's provider, with the frank the hub made for it in a room
+//!   that franks (`franking.rs`), and with none in any other.
 //!
 //! The sender's provider is not left out: §5.5 does not require the hub to send a client its own message back, and asks
 //! the client and its provider to be ready for one. Fan-out runs after the change is stored and does not undo it: a
@@ -29,13 +30,15 @@ use crate::Provider;
 
 /// What one fan-out queued: the providers it went to, the local members it was queued for, the local members whose
 /// queue refused it (full, or the item out of bounds), who were skipped so the others still got it, and the hub time,
-/// in milliseconds from the UNIX epoch, its `FanoutMessage` to the providers carries.
+/// in milliseconds from the UNIX epoch, its `FanoutMessage` to the providers carries, and, for an application message in
+/// a room that franks, the frank every copy carries.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct FanoutReport {
     pub providers: Vec<String>,
     pub local: usize,
     pub skipped: Vec<String>,
     pub timestamp: u64,
+    pub frank: Option<mimi_core::protocol_wire::Frank>,
 }
 
 impl Provider {
@@ -151,6 +154,7 @@ impl Provider {
             local: queued,
             skipped,
             timestamp,
+            frank: None,
         };
         if let Some((bare_welcome, ratchet_tree_option)) = welcome {
             self.fan_out_welcome(
@@ -268,17 +272,20 @@ impl Provider {
             local: queued,
             skipped,
             timestamp,
+            frank: None,
         })
     }
 
     /// An application message the hub accepted from `sender`: to every other local participant's queue and to the
-    /// provider of every participant elsewhere. Each local copy carries the acceptance time the remote copies carry, and
-    /// no frank: this hub franks nothing (DIVERGENCES, DIV-9).
+    /// provider of every participant elsewhere. In a room that franks, `frank_with` is the room's agent and the
+    /// message's franking tag: the hub franks it at the acceptance time, and every copy, local and remote, carries that
+    /// one time and that one frank, which the sender's answer carries too. In any other room no copy carries a frank.
     pub fn fan_out_application(
         &self,
         room_uri: &str,
         sender: &str,
         message: &[u8],
+        frank_with: Option<(crate::franking::RoomAgent, [u8; 32])>,
         now_unix: u64,
     ) -> anyhow::Result<FanoutReport> {
         let sender = mimi_core::uri::canonical(sender);
@@ -290,7 +297,32 @@ impl Provider {
             .collect();
         let (providers, local) = self.split_rows(&rows);
         let timestamp = crate::outbox::now_ms();
-        let fanout = FanoutMessage::application(timestamp, message);
+        let frank = match frank_with {
+            Some((agent, tag)) => {
+                let keys = self.franking.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!("a room franks and the hub has no franking keys")
+                })?;
+                Some(keys.frank(
+                    agent,
+                    &tag,
+                    &sender,
+                    &mimi_core::uri::canonical(room_uri),
+                    timestamp,
+                )?)
+            }
+            None => None,
+        };
+        let encoded = frank
+            .as_ref()
+            .map(|frank| {
+                let mut out = Vec::new();
+                frank.encode(&mut out).map(|()| out)
+            })
+            .transpose()?;
+        let fanout = match &encoded {
+            Some(frank) => FanoutMessage::application_franked(timestamp, message, frank),
+            None => FanoutMessage::application(timestamp, message),
+        };
         self.enqueue_fanout(room_uri, &providers, &fanout)?;
         let (queued, skipped) = self.queue_for_members(
             &local,
@@ -298,7 +330,7 @@ impl Provider {
             &[message],
             HubAcceptance {
                 accepted_ms: Some(timestamp),
-                frank: None,
+                frank: encoded.as_deref(),
             },
             now_unix,
         )?;
@@ -307,6 +339,7 @@ impl Provider {
             local: queued,
             skipped,
             timestamp,
+            frank,
         })
     }
 }

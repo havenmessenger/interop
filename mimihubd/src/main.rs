@@ -57,6 +57,11 @@
 //!   MIMI_CLIENT_KEY        present, when MIMI_SERVER_CERT cannot serve (it needs the clientAuth extended key usage)
 //!   MIMI_HUB_MLS_KEY       optional; a file holding the hub's own MLS signing key (base64 32-byte Ed25519 seed),
 //!                          which signs groupInfo answers; without it every groupInfo request is answered notAuthorized
+//!   MIMI_FRANKING_KEYS     optional; a TOML file, readable by the hub's account alone (0600), of the hub's
+//!                          franking keys: the HMAC keys of server_frank and the franking agents' signing
+//!                          seeds (mimihubd::franking). With it the hub franks every message in a room that
+//!                          names one of its agents and publishes the newest agent on the client lane; without
+//!                          it the hub franks nothing and refuses a room that names a franking agent
 //!   MIMI_PEERS             optional; a TOML file of "<peer domain>" = "https://<base>", for a peer whose directory
 //!                          is not at https://<domain>; a base outside the peer's domain stops the start
 //!
@@ -259,6 +264,14 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("[mimihubd] groupInfo answers are signed with the hub's MLS key");
     } else {
         eprintln!("[mimihubd] no MIMI_HUB_MLS_KEY: groupInfo requests are answered notAuthorized");
+    }
+    // The franking keys. A file that cannot be read, or that others can read, stops the start; no message names a key.
+    if let Some(path) = resolved["MIMI_FRANKING_KEYS"].as_deref() {
+        let keys = mimihubd::franking::FrankingKeys::load(std::path::Path::new(path), &domain)?;
+        eprintln!("[mimihubd] franking: {}", keys.summary());
+        provider = provider.with_franking(Arc::new(keys));
+    } else {
+        eprintln!("[mimihubd] no MIMI_FRANKING_KEYS: the hub franks nothing, and refuses a room that names a franking agent");
     }
     let delivers_events = config::lane_delivers_events(resolved["MIMI_LANE_DELIVERY"].as_deref())?;
     let push_url = resolved["MIMI_EVENTS_PUSH_URL"].clone();

@@ -451,8 +451,8 @@ impl SubmitResponseCode {
 }
 
 /// §5.4 `Frank`: what a hub that franks returns with an accepted message, `server_frank[32]`, the
-/// `CipherSuite` of the franking signature, and `franking_integrity_signature<V>`. Read and kept as
-/// sent; nothing here verifies the signature or makes a frank (DIVERGENCES DIV-9).
+/// `CipherSuite` of the franking signature, and `franking_integrity_signature<V>`. A frank another hub sent is read
+/// and kept as sent; nothing here verifies its signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frank {
     pub server_frank: [u8; 32],
@@ -496,8 +496,8 @@ impl Frank {
 }
 
 /// §5.4 `SubmitMessageResponse`. `success` is `accepted_timestamp` then `optional Frank frank`: a 1-byte presence tag,
-/// then the `Frank` when present. This hub makes no frank and answers with the tag 0 (DIVERGENCES DIV-9); a frank a
-/// peer's hub returns is read and kept as sent.
+/// then the `Frank` when present: the hub's frank in a room that franks, the tag 0 in any other. A frank a peer's hub
+/// returns is read and kept as sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmitMessageResponse {
     Accepted {
@@ -2085,9 +2085,14 @@ impl FanoutMessage {
         Ok(Self::with_tail(timestamp, proposal, &tail))
     }
 
-    /// An application message (a `PrivateMessage` MLSMessage), with no `frank`: this hub franks nothing.
+    /// An application message (a `PrivateMessage` MLSMessage), with no `frank`.
     pub fn application(timestamp: u64, message: &[u8]) -> Self {
         Self::with_tail(timestamp, message, &[0])
+    }
+
+    /// An application message with the encoded `Frank` the hub made for it: `optional Frank frank`, present.
+    pub fn application_franked(timestamp: u64, message: &[u8], frank: &[u8]) -> Self {
+        Self::with_tail(timestamp, message, &[&[1], frank].concat())
     }
 
     /// A Welcome, given bare as a `HandshakeBundle` carries it: wrapped as an `mls_welcome` MLSMessage (protocol

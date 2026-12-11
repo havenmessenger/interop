@@ -155,6 +155,18 @@ pub(crate) fn added_is_basic(added: &mimi_core::commit_wire::AddedClient) -> boo
     added.identity.is_some()
 }
 
+/// Whether `credential` is a Basic credential naming the hub of `domain`, `mimi://<domain>` or `<domain>`, without regard
+/// to ASCII case: what a receiver checks of a room's franking agent against the room's hub (protocol-07 §5.4.1.3).
+pub(crate) fn names_hub(credential: &Credential, domain: &str) -> bool {
+    credential.credential_type() == CredentialType::Basic
+        && std::str::from_utf8(credential.serialized_content()).is_ok_and(|identity| {
+            identity
+                .strip_prefix("mimi://")
+                .unwrap_or(identity)
+                .eq_ignore_ascii_case(domain)
+        })
+}
+
 /// Whether `credential` is of the `did_webvh` type this hub reads.
 pub(crate) fn is_did_webvh(credential: &Credential) -> bool {
     kind(credential) == Some(Kind::DidWebvh)

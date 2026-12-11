@@ -86,7 +86,9 @@ fn held_proposals_carry_their_more_proposals() {
 #[test]
 fn an_application_message_reaches_everyone_but_its_sender() {
     let p = hub_with(&[ALICE, DAVE, BOB]);
-    let report = p.fan_out_application(ROOM, ALICE, b"HELLO", 10).unwrap();
+    let report = p
+        .fan_out_application(ROOM, ALICE, b"HELLO", None, 10)
+        .unwrap();
     assert_eq!(
         (report.providers.as_slice(), report.local),
         (&["b.example".to_string()][..], 1)
@@ -104,7 +106,9 @@ fn an_application_message_reaches_everyone_but_its_sender() {
 #[test]
 fn a_local_copy_carries_the_fan_outs_time_and_no_frank() {
     let p = hub_with(&[ALICE, DAVE, BOB]);
-    let report = p.fan_out_application(ROOM, ALICE, b"HELLO", 10).unwrap();
+    let report = p
+        .fan_out_application(ROOM, ALICE, b"HELLO", None, 10)
+        .unwrap();
     assert_eq!(queued(&p)[0].1.timestamp, report.timestamp);
     let items = p
         .store
@@ -124,8 +128,9 @@ fn an_accepted_message_is_answered_with_the_time_its_fanned_copies_carry() {
     let p = hub_with(&[ALICE, BOB, CAROL]);
     let message = crate::mls_fixtures::Sender::new().message(b"hello");
     let before = crate::outbox::now_ms();
-    let crate::submit::Acceptance::Accepted { accepted_timestamp } =
-        p.accept_application_message(ROOM, ALICE, &message, 10)
+    let crate::submit::Acceptance::Accepted {
+        accepted_timestamp, ..
+    } = p.accept_application_message(ROOM, ALICE, &message, 10)
     else {
         panic!("the message is accepted");
     };
@@ -293,7 +298,9 @@ fn a_full_local_queue_does_not_stop_the_others() {
             .enqueue_message(DAVE, format!("old-{n}").as_bytes(), 1)
             .unwrap();
     }
-    let report = p.fan_out_application(ROOM, ALICE, b"hello", 2).unwrap();
+    let report = p
+        .fan_out_application(ROOM, ALICE, b"hello", None, 2)
+        .unwrap();
     assert_eq!(report.local, 1, "only Erin was queued");
     assert_eq!(report.skipped, vec![DAVE.to_string()]);
     assert_eq!(
@@ -396,7 +403,8 @@ fn a_store_error_fails_the_fan_out() {
     let p = hub_with(&[ALICE, DAVE, erin]);
     p.store.break_message_queue_for_test();
     assert!(
-        p.fan_out_application(ROOM, ALICE, b"hello", 2).is_err(),
+        p.fan_out_application(ROOM, ALICE, b"hello", None, 2)
+            .is_err(),
         "PLANT-FANOUT-STORE-ERROR: a store error was skipped as a refusal"
     );
 }

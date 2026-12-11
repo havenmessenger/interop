@@ -228,15 +228,40 @@ Asset download (§5.10) has no v1 handler, wire or JSON.
 
 <a id="div-9"></a>
 
-## DIV-9 - `SubmitMessageResponse` omits the `frank` field, and `reportAbuse` cannot validate a franked message
+## DIV-9 - CLOSED for rooms hosted here that name this hub's franking agent; `reportAbuse` cannot validate a franked message yet; the agent is published on the client lane only
 
-§5.4.1 `server_frank` framing is not yet built. The wire form's `optional Frank frank` presence tag
-is encoded as absent, so adding a real value later is additive. Closing this divergence needs
-computing `server_frank` from a client-supplied `frank_aad` and this hub's own `hub_key` (an
-HMAC-style commitment scheme, per §5.4.1's description and its comparison to the Facebook franking
-design), plus the receiver-side verification the draft describes. The implementation does not
-compute or verify `server_frank`; `SubmitMessageResponse` therefore omits `frank`, and `reportAbuse`
-rejects attached `AbusiveMessage` values rather than accepting them unverified.
+**Franking (§5.4.1.2).** With franking keys (`MIMI_FRANKING_KEYS`, `mimihubd/README.md`), the hub franks every
+application message it accepts in a room it hosts whose GroupContext names one of its franking agents: it reads the
+sender's `franking_tag` from the `frank_aad` item of the message's Safe AAD, which travels in the clear, and computes
+`server_frank = HMAC_SHA256(hub_key, franking_tag || ServerFrankingContext)` and the `franking_integrity_signature`
+over `FrankingIntegrityTBS`, signed with the agent's key. `sender_uri` is the sender the hub authenticated (the lane
+user, or the user a peer names), `room_uri` the room, and `accepted_timestamp` the one acceptance time the sender's
+answer and every copy carry. The sender's `SubmitMessageResponse` (and the lane's answer) carries the `Frank`, and so
+does every copy, local and fanned out. No message is decrypted, and neither key decrypts anything.
+
+The hub reads a room's GroupContext only in a room whose tree it keeps; a room whose tree it does not keep never franks.
+Three readings of points the draft leaves open:
+- **An untagged message in a franking room is refused** (`notAllowed` on the wire, `franking-tag-missing` on the
+  lane), as the reference implementation's hub does: a frank is not optional in such a room, and every member would
+  find the message unverified.
+- **A room names only this hub's own agent.** A seeding GroupInfo whose GroupContext names a franking agent that is not
+  one of this hub's (another key, a credential naming another domain, a suite that does not sign with Ed25519), or one
+  of this hub's without `frank_aad` in its `safe_aad`, is refused; a hub with no franking keys refuses every agent. An
+  agent the hub did not make could only sign franks the hub never made.
+- **A room's agent is set when its tree is seeded, and never after.** A Commit carrying an AppDataUpdate for
+  `franking_agent` is refused as a component the hub does not read. The draft recommends AppDataUpdate for adding an
+  agent to an existing room, and ReInit (a new group) for changing one; this hub franks only rooms founded with its agent.
+
+A room the hub took before it refused other agents, naming an agent it holds no key for, passes its messages unfranked.
+
+**Publishing the agent.** protocol-07 leaves open how a founding client learns the hub's `FrankingAgentData`. This hub
+serves it on the client lane (`frankingAgent`), for its own users' founding clients. It is not in the directory
+document: a founder on another provider has no way to learn it here yet, and the directory entry waits until one needs
+it.
+
+**Abuse reports.** `reportAbuse` still refuses an attached `AbusiveMessage` (DIV-8): validating one, by recomputing its
+`server_frank` from the content's salt, sender and room and the hub key in effect at its `accepted_timestamp`, is not
+built yet.
 
 A frank another hub makes is carried to this hub's users, never interpreted. When the lane relays a user's message to
 the hub of a room on another provider and that hub answers `success` with a `Frank`, the user is told the message was
@@ -244,8 +269,7 @@ accepted, and the answer carries that Frank (`submitMessage`'s `frank`). When a 
 message whose tail carries a `Frank`, the Frank is queued beside the message with the FanoutMessage `timestamp`, and the
 lane hands both to the user (`frank` and `accepted_timestamp` on `inboxFetch`'s items and on the event stream). In each
 case the Frank is the bytes the room's hub sent: this hub does not decode their meaning, verify them or rebuild them,
-and the client verifies them. This hub still franks nothing of its own: a message into a room it hosts is answered and
-fanned out with no frank.
+and the client verifies them.
 
 <a id="div-10"></a>
 

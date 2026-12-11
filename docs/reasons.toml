@@ -81,6 +81,24 @@ divergence = ""
 reason = "A submitMessage that is not a PrivateMessage carrying application content: a PublicMessage, a handshake message, or bytes that are no MLS message."
 
 [[reason]]
+id = "franking-tag-missing"
+surfaces_as = "problem franking-tag-missing, 400; notAllowed on the wire"
+spec = "draft-ietf-mimi-protocol-07"
+section = "5.4.1.2"
+quote = "When the Hub receives an acceptable application message with the frank_aad Safe AAD component and a valid sender identity, it calculates a server frank"
+divergence = ""
+reason = "A message for a room that names this hub's franking agent carries no franking tag, so the hub cannot frank it and its members would find it unverified."
+
+[[reason]]
+id = "franking-agent-not-ours"
+surfaces_as = "update answer notAllowed (policy)"
+spec = "draft-ietf-mimi-protocol-07"
+section = "5.4.1.2"
+quote = "sign the frank with the Hub's franking_private_key corresponding to the franking_signature_key in the FrankingAgentData struct"
+divergence = ""
+reason = "A seeding Commit whose GroupContext names a franking agent this hub holds no key for, one naming another domain, or one without frank_aad in its safe_aad, or any agent on a hub that franks nothing. Only the hub's own agent can frank; a room's agent is set when its tree is seeded, and a Commit changing it is refused as a component the hub does not read."
+
+[[reason]]
 id = "group-mismatch"
 surfaces_as = "problem group-mismatch, 400"
 spec = "local"

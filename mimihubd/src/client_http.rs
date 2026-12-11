@@ -93,6 +93,7 @@ pub fn build_client_router(
         .route("/mimi/client/v1/publishKeyPackages", post(publish))
         .route("/mimi/client/v1/withdrawKeyPackages", post(withdraw))
         .route("/mimi/client/v1/keyPackageCount", post(key_package_count))
+        .route("/mimi/client/v1/frankingAgent", post(franking_agent))
         .route("/mimi/client/v1/inboxFetch", post(inbox_fetch))
         .route("/mimi/client/v1/inboxAck", post(inbox_ack))
         .route("/mimi/client/v1/createRoom", post(create_room))
@@ -304,6 +305,32 @@ async fn key_package_count(
         .into_response(),
         Err(error) => internal("keyPackageCount", error),
     }
+}
+
+/// `frankingAgent` takes `{}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrankingAgentRequest {}
+
+/// The franking agent a client founding a room here names in its GroupContext: the TLS-encoded `FrankingAgentData`,
+/// base64. Left out when this hub franks nothing.
+#[derive(Serialize)]
+struct FrankingAgentAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+}
+
+/// The `FrankingAgentData` this hub publishes for new rooms (protocol-07 §5.4.1), for a founding client to put in the
+/// room's GroupContext as its `franking_agent`, with `frank_aad` in its `safe_aad`; the hub then franks every message
+/// in the room. The draft leaves how a founder learns the agent open (DIVERGENCES).
+async fn franking_agent(State(state): State<LaneState>, body: Bytes) -> Response {
+    if parse::<FrankingAgentRequest>(&body).is_none() {
+        return crate::problem::MALFORMED_REQUEST.response();
+    }
+    let agent = crate::http::lock(&state.provider)
+        .published_franking_agent()
+        .map(|agent| STANDARD.encode(agent));
+    Json(FrankingAgentAnswer { agent }).into_response()
 }
 
 /// Withdraw every KeyPackage of the user's, or of the one client the request names: from now on no one can add the
@@ -524,8 +551,8 @@ struct SubmitRequest {
 
 /// `submitMessage`'s answer when the room's hub accepted the message: the hub's acceptance time, in milliseconds from
 /// the UNIX epoch (protocol §5.4's `accepted_timestamp`), the time the copies it fanned out to the room's other members
-/// carry, and the encoded `Frank` the room's hub returned, base64, the bytes as sent (left out when none came; this hub
-/// franks nothing, DIVERGENCES DIV-9).
+/// carry, and the encoded `Frank` the room's hub made, base64: this hub's own in a room it hosts that franks, another
+/// hub's as it sent it (left out when there is none).
 #[derive(Serialize)]
 struct Submitted {
     accepted_timestamp: u64,
@@ -556,12 +583,26 @@ async fn submit_message(
         &message,
         now_unix(),
     ) {
-        // A room hosted here: this hub franks nothing (DIVERGENCES, DIV-9).
-        crate::submit::Acceptance::Accepted { accepted_timestamp } => Json(Submitted {
+        // A room hosted here: the hub's own frank, in a room that franks, encoded as the fan-out carries it.
+        crate::submit::Acceptance::Accepted {
             accepted_timestamp,
-            frank: None,
-        })
-        .into_response(),
+            frank,
+        } => {
+            let frank = match frank.map(|frank| {
+                let mut out = Vec::new();
+                frank.encode(&mut out).map(|()| STANDARD.encode(out))
+            }) {
+                Some(Ok(frank)) => Some(frank),
+                Some(Err(_)) => return crate::problem::INTERNAL_ERROR.response(),
+                None => None,
+            };
+            Json(Submitted {
+                accepted_timestamp,
+                frank,
+            })
+            .into_response()
+        }
+        crate::submit::Acceptance::Untagged => crate::problem::FRANKING_TAG_MISSING.response(),
         crate::submit::Acceptance::Refused => crate::problem::NOT_PERMITTED.response(),
         crate::submit::Acceptance::WrongGroup => crate::problem::GROUP_MISMATCH.response(),
         crate::submit::Acceptance::NotApplication => {
