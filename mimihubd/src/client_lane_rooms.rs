@@ -185,6 +185,7 @@ fn neutral_room_policy() -> RoomPolicy {
                     Capability::RemoveSelf,
                     Capability::ChangeRole,
                     Capability::Ban,
+                    Capability::ReportAbuse,
                 ],
                 authorized_role_changes: vec![
                     SingleSourceRoleChangeTargets {
@@ -213,6 +214,7 @@ fn neutral_room_policy() -> RoomPolicy {
                     Capability::SendMessage,
                     Capability::AddOwnClient,
                     Capability::RemoveSelf,
+                    Capability::ReportAbuse,
                 ],
                 authorized_role_changes: vec![SingleSourceRoleChangeTargets {
                     from_role_index: ROLE_MEMBER,

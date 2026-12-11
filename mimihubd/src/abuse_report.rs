@@ -17,6 +17,65 @@ use mimi_core::protocol_wire::{AbuseReport, AbusiveMessage};
 use mimi_core::uri::canonical;
 
 use crate::franking::FrankingKeys;
+use crate::peer::PeerIdentity;
+use crate::Provider;
+
+/// Why a reporter may not report in a room: it is not a user of the provider that sent the report, the room is not one
+/// this hub hosts, or its role there does not hold `canReportAbuse`. One answer for all, so a refusal does not say which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportNotAllowed;
+
+impl fmt::Display for ReportNotAllowed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the reporter may not report abuse in this room")
+    }
+}
+
+impl std::error::Error for ReportNotAllowed {}
+
+impl Provider {
+    /// Whether `peer` may report as `reporting_user` in `room_uri` (protocol-07 §5.9, room-policy-04 §8.3). The room is one
+    /// this hub hosts. A named reporter is a user of a provider the peer's proof authenticates; an empty one is unnamed.
+    /// The reporter's role is the one the room's participant list gives it, role 0 when unnamed or not listed, and in a
+    /// room with a policy that role must hold `canReportAbuse`. A room with no policy has no role checks, as for sending.
+    ///
+    /// # Errors
+    /// [`ReportNotAllowed`] for any of these, and a store error as itself.
+    pub fn authorize_reporter(
+        &self,
+        room_uri: &str,
+        reporting_user: &str,
+        peer: Option<&PeerIdentity>,
+    ) -> anyhow::Result<()> {
+        if self.assert_hub_of_record(room_uri).is_err() {
+            return Err(ReportNotAllowed.into());
+        }
+        if !reporting_user.is_empty() && !self.peer_serves_user(reporting_user, peer) {
+            return Err(ReportNotAllowed.into());
+        }
+        let Some(policy) = self.room_policy(room_uri)? else {
+            return Ok(());
+        };
+        let listed = !reporting_user.is_empty()
+            && self
+                .store
+                .list_participants(room_uri)?
+                .iter()
+                .any(|(member, _)| *member == canonical(reporting_user));
+        let role = if listed {
+            self.store
+                .member_role(room_uri, reporting_user)?
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        if policy.can_report_abuse(role) {
+            Ok(())
+        } else {
+            Err(ReportNotAllowed.into())
+        }
+    }
+}
 
 /// Why a report's attached message is refused. It names the check, never the content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,3 +189,7 @@ fn franking_tag(salt: &[u8], application_data: &[u8]) -> [u8; FRANKING_TAG_BYTES
 #[cfg(test)]
 #[path = "abuse_report_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "abuse_report_role_tests.rs"]
+mod role_tests;

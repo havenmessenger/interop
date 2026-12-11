@@ -839,7 +839,8 @@ fn identifier_answer(found: Option<String>) -> Response {
 
 /// reportAbuse (§5.9, DIV-8). Unlike consent, the draft states no no-oracle privacy
 /// requirement for this endpoint - "the response code only indicates if the abuse report was
-/// accepted" - so a malformed body is a real 400 (`malformed-request`), not a silently-swallowed 201, and a report
+/// accepted" - so a malformed body is a real 400 (`malformed-request`), not a silently-swallowed 201, a reporter who
+/// may not report in the room is a 403 (`report-not-allowed`), and a report
 /// for a room this hub franks attaching an `AbusiveMessage` whose frank it did not make is a 422
 /// (`abusive-message-unverified`). `room_id` is the path
 /// segment (the room the report concerns), an opaque routing key like every other wire route
@@ -847,13 +848,20 @@ fn identifier_answer(found: Option<String>) -> Response {
 async fn report_abuse_wire(
     State(p): State<SharedProvider>,
     Path(room_id): Path<String>,
+    peer: Option<Extension<PeerCert>>,
     body: Bytes,
 ) -> Response {
     let Ok(report) = AbuseReport::decode(&body) else {
         return crate::problem::MALFORMED_REQUEST.response();
     };
-    match lock(&p).process_report_abuse(&room_id, &report, now_unix()) {
+    let peer = peer
+        .as_ref()
+        .and_then(|Extension(PeerCert(identity))| identity.as_ref());
+    match lock(&p).process_report_abuse(&room_id, &report, peer, now_unix()) {
         Ok(()) => StatusCode::CREATED.into_response(),
+        Err(e) if e.is::<crate::abuse_report::ReportNotAllowed>() => {
+            crate::problem::REPORT_NOT_ALLOWED.response()
+        }
         Err(e) if e.is::<crate::abuse_report::Unverified>() => {
             crate::problem::ABUSIVE_MESSAGE_UNVERIFIED.response()
         }
@@ -2138,7 +2146,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/mimi/pl/reportAbuse/mimi%3A%2F%2Fa.example%2Fr%2Froom1")
+                    .uri("/mimi/pl/reportAbuse/mimi%3A%2F%2Fhavenmessenger.com%2Fr%2Froom1")
+                    .extension(crate::peer::PeerCert(Some(
+                        crate::peer::PeerIdentity::signed("a.example"),
+                    )))
                     .body(Body::from(report.encode().unwrap()))
                     .unwrap(),
             )
@@ -2148,7 +2159,7 @@ mod tests {
         assert_eq!(
             p.lock()
                 .unwrap()
-                .abuse_report_count("mimi://a.example/r/room1")
+                .abuse_report_count("mimi://havenmessenger.com/r/room1")
                 .unwrap(),
             1,
             "the report must be stored under the path room id"

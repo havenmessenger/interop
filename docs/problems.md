@@ -133,6 +133,19 @@ A `submitMessage` carried something other than an application message as RFC 942
 PrivateMessage whose content type is `application`. A PublicMessage, a Commit, a proposal, or bytes that are no MLS
 message are refused and delivered to no one. A Commit or a proposal goes to `update`.
 
+## report-not-allowed
+
+| field | value |
+|---|---|
+| `type` | `https://github.com/havenmessenger/interop/blob/main/docs/problems.md#report-not-allowed` |
+| `title` | The reporter may not report abuse in this room |
+| `status` | 403 |
+
+A `reportAbuse` from a reporter who may not report in the room (protocol-07 §5.9, room-policy-04 §8.3): the room is not
+one this hub hosts, the `reportingUser` is not a user of the provider that sent the report, or, in a room with a policy,
+the reporter's role (0 when unnamed or not listed) does not hold `canReportAbuse`. This is checked before any attached
+message is read. The report was not recorded.
+
 ## abusive-message-unverified
 
 | field | value |

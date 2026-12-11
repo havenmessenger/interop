@@ -213,7 +213,7 @@ finds one.
 
 <a id="div-8"></a>
 
-## DIV-8 - `reportAbuse` reads an attached message as MIMI content only, keeps none of it, and does not check the reporter's `canReportAbuse`; asset download is not implemented
+## DIV-8 - `reportAbuse` reads an attached message as MIMI content only and keeps none of it; asset download is not implemented
 
 `reportAbuse` (§5.9) has a v1 wire handler (`POST /mimi/pl/reportAbuse/{roomId}`) that accepts and
 stores `reportingUser`/`allegedAbuserUri`/`reasonCode`/`note` in the configured provider store.
@@ -232,10 +232,17 @@ is accepted, its messages are dropped, and the stored row counts them as unverif
 proof. The row of a report from a franking room counts its messages as verified. mimid (github.com/MarkAtwood/mimid)
 does the same by room, with the same 422; it does not make the two checks above, and it also carries unfranked
 messages in an `abuse_extensions` component of its own, which this hub, reading `abuse_extensions` as opaque, skips.
+The draft fixes neither the success code nor the problem names: this hub answers an accepted report 201 where mimid
+answers 200, and each names its own problem types (this hub's `abusive-message-unverified` is mimid's
+`unverified-abusive-message`; both use 422).
 
-`canReportAbuse` (room-policy-04 §8.3) is not checked: any provider that can reach the hub may report in a room it
-hosts, whatever the reporter's role there. A report changes nothing but a stored row, and a room's report volume is
-bounded by the table's cap, but the check is owed and is planned separately.
+Who may report is settled first, before any attached message is read, so a reporter who may not report learns nothing
+of the franks: the room must be one this hub hosts, a named `reportingUser` must be a user of a provider the peer's
+proof authenticates, and in a room with a policy the reporter's role must hold `canReportAbuse` (room-policy-04 §8.3).
+The role is the one the room's participant list gives the reporter, 0 when it is unnamed or not listed. A room with no
+policy has no role checks, as for sending. Any refusal answers 403 `report-not-allowed`, as mimid's does, and nothing
+is stored. Lane rooms give `canReportAbuse` to every member role. A room whose roles were set before the capability was
+read, or whose creator gave it to no role, cannot be reported in until its roles change.
 
 The draft lets `message_content` be the whole application data, an `ApplicationFraming` (the media type of the content
 advertisement in draft-ietf-mls-extensions §6.2) included. This hub reads it as MIMI content alone, so a message behind
@@ -598,7 +605,7 @@ that it "does not have to exist", and this hub reads that as fixing the name of 
 What the hub keeps of them: of a role, its index, its name, its `authorized_role_changes`, and the capabilities
 `canAddParticipant` (`0x0000`), `canRemoveParticipant` (`0x0001`), `canAddOwnClient` (`0x0002`), `canOpenJoin`
 (`0x0004`), `canRemoveSelf` (`0x0006`), `canBan` (`0x000a`), `canKick` (`0x000c`), `canChangeUserRole` (`0x000f`),
-`canSendMessage` (`0x0100`), `canChangeRoomMembershipStyle` (`0x0502`), `canChangeRoleDefinitions` (`0x0503`) and
+`canSendMessage` (`0x0100`), `canReportAbuse` (`0x0103`), `canChangeRoomMembershipStyle` (`0x0502`), `canChangeRoleDefinitions` (`0x0503`) and
 `canChangeMlsOperationalPolicies` (`0x0600`, DIV-18). On every Commit, each role a
 participant-list change puts a user in must be one the room's policy defines (or 0, out of the room), so a ban into
 role 1 is refused while the list does not define role 1. A room with no policy is not checked at all.
@@ -636,7 +643,8 @@ role-based restrictions. Room-policy-04 as written does not say whether a first 
 this reading is the PR's, not -04's. The hub follows it for tracked rooms and refuses such a Commit; an untracked room
 takes its first role list by Commit only on `untracked_rooms = "accept"`. The operator's `roomPolicy`, `memberRole` and `addParticipant` answer 409 for
 a tracked room.
-`canSendMessage` is enforced where the hub sees the sender, on `submitMessage`, by the sender's role (§8.3). The other capability values (uploads, calls, room attributes
+`canSendMessage` is enforced where the hub sees the sender, on `submitMessage`, by the sender's role (§8.3), and
+`canReportAbuse` where it receives a report, on `reportAbuse`, by the reporter's (DIV-8). The other capability values (uploads, calls, room attributes
 and the rest of the registry, which is open to additions) are read for their shape and not carried, so a
 role that lists them is accepted. The two maximum participant-count constraints are kept and read on an open join
 (DIV-26); the description and the two minimum constraints are read and not kept. Of a base policy: `fixed_membership`, `parent_dependant`, `max_clients`,

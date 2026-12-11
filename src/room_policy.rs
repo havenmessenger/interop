@@ -5,7 +5,7 @@
 //! `role_index` attached to a member; this module defines what a role *is* and what it *authorizes*.
 //!
 //! This module implements roles, capabilities, authorized role changes, membership constraints, and
-//! reserved roles. The hub enforces `canSendMessage` (§8.3) at runtime; clients enforce the
+//! reserved roles. The hub enforces `canSendMessage` and `canReportAbuse` (§8.3) at runtime; clients enforce the
 //! remaining capabilities.
 
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,9 @@ pub enum Capability {
     ChangeRoomMembershipStyle,
     /// `canChangeRoleDefinitions`: the holder may change the room's `roles_list`.
     ChangeRoleDefinitions,
+    /// `canReportAbuse`: the holder may report a franked message as abusive (room-policy-04 §8.3). The room's hub, which
+    /// receives the report, enforces it.
+    ReportAbuse,
 }
 
 /// room-policy-04 §8.1 `SingleSourceRoleChangeTargets` - from one role, which target roles a change may
@@ -161,6 +164,16 @@ impl RoomPolicy {
         self.role(role_index)
             .map(|r| r.has(Capability::SendMessage))
             .unwrap_or(false)
+    }
+
+    /// Does the role allow reporting abuse (`canReportAbuse`, room-policy-04 §8.3)? The reserved roles never do, and an
+    /// unknown role index does not (fail-closed).
+    pub fn can_report_abuse(&self, role_index: u32) -> bool {
+        if role_index == ROLE_NON_PARTICIPANT || role_index == ROLE_BANNED {
+            return false;
+        }
+        self.role(role_index)
+            .is_some_and(|r| r.has(Capability::ReportAbuse))
     }
 
     /// P1 + structural validation: role indices unique; the reserved indices, if present, are well-formed

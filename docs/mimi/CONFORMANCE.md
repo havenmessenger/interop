@@ -93,7 +93,7 @@ mechanism and a client calls it.
 |---|---|---|---|---|
 | A1 | 5.10.2 | Hub checks a `downloadUrl` host belongs to a peer provider | Not built yet | DIV-3 |
 | A2 | 5.10.3 | OHTTP gateway for asset download | Not built yet | DIV-3 |
-| A3 | 5.9 | `reportAbuse` with an attached AbusiveMessage | Partly | `mimihubd/src/abuse_report.rs`: in a room this hub franks, each message's frank is validated against its keys; elsewhere messages are counted as unverified; content behind an ApplicationFraming is refused, and canReportAbuse is not checked (DIV-8) |
+| A3 | 5.9 | `reportAbuse` with an attached AbusiveMessage | Partly | `mimihubd/src/abuse_report.rs`: in a room this hub franks, each message's frank is validated against its keys; elsewhere messages are counted as unverified; content behind an ApplicationFraming is refused; the reporter's canReportAbuse is checked first (DIV-8) |
 
 ## Wire framing (protocol-07 §5, TLS presentation language)
 
@@ -132,7 +132,7 @@ mechanism and a client calls it.
 | P3 | 5 | Fixed membership, `max_clients`, `max_users` | Partly | Kept, not enforced on a Commit (DIV-15) |
 | P4 | 8.1 | Who may make a role change (`authorized_role_changes`, `canBan`, ...) | Implemented for tracked rooms | Each change authorized for its proposer, `canRemoveSelf` for one's own leave; an open join takes a role role 0 offers, below its `maximum_participants_constraint`, and none with a `maximum_active_participants_constraint` (DIV-26); a client added or removed without a list change by `canAddOwnClient`, `canRemoveOwnClient` or `canKick` (DIV-25); `canChangeOwnRole` and other counts not built yet; untracked rooms not checked (DIV-15) |
 | P7 | 8.6 | Who may change the room's roles, base policy and operational policy | Implemented for tracked rooms | `canChangeRoleDefinitions`, `canChangeRoomMembershipStyle`, `canChangeMlsOperationalPolicies` for the proposer (DIV-15, DIV-18) |
-| P5 | 8.3 | Hub enforces `canSendMessage` | Implemented | `authorize_sender`, by the sender's role |
+| P5 | 8.3 | Hub enforces `canSendMessage` and `canReportAbuse` | Implemented | `authorize_sender`, by the sender's role; `authorize_reporter`, by the reporter's (DIV-8) |
 | P6 | 9 | One stored policy is the authority at each check | Implemented | `room_policy` table |
 
 ## did:webvh credentials (draft-atwood-mls-didwebvh-credential)

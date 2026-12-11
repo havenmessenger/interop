@@ -138,6 +138,12 @@ fn report(messages: Vec<AbusiveMessage>) -> AbuseReport {
     }
 }
 
+/// Alice's provider, which sends her reports.
+fn alices_provider() -> Option<&'static crate::peer::PeerIdentity> {
+    static PEER: std::sync::OnceLock<crate::peer::PeerIdentity> = std::sync::OnceLock::new();
+    Some(PEER.get_or_init(|| crate::peer::PeerIdentity::signed("a.example")))
+}
+
 fn hub() -> Provider {
     Provider::in_memory(DOMAIN)
         .unwrap()
@@ -221,7 +227,7 @@ fn a_room_this_hub_does_not_frank_takes_messages_unverified() {
     let hub = hub();
     let mut forged = genuine();
     forged.frank.server_frank[0] ^= 1;
-    hub.process_report_abuse(ROOM, &report(vec![forged, genuine()]), 1)
+    hub.process_report_abuse(ROOM, &report(vec![forged, genuine()]), alices_provider(), 1)
         .unwrap();
     assert_eq!(hub.abuse_report_message_counts(ROOM).unwrap(), vec![(0, 2)]);
 }
@@ -346,6 +352,7 @@ async fn post(hub: Provider, report: &AbuseReport) -> (StatusCode, String) {
             Request::builder()
                 .method("POST")
                 .uri("/mimi/pl/reportAbuse/mimi%3A%2F%2Fhub.example%2Fr%2Froom")
+                .extension(crate::peer::PeerCert(alices_provider().cloned()))
                 .body(Body::from(report.encode().unwrap()))
                 .unwrap(),
         )
@@ -412,11 +419,11 @@ fn a_room_this_hub_franks_validates_each_message() {
     let mut forged = genuine();
     forged.frank.server_frank[0] ^= 1;
     let err = hub
-        .process_report_abuse(ROOM, &report(vec![genuine(), forged]), 1)
+        .process_report_abuse(ROOM, &report(vec![genuine(), forged]), alices_provider(), 1)
         .expect_err("a forged frank in a room this hub franks");
     assert_eq!(err.downcast_ref::<Unverified>(), Some(&Unverified::Frank));
     assert_eq!(hub.abuse_report_count(ROOM).unwrap(), 0);
-    hub.process_report_abuse(ROOM, &report(vec![genuine()]), 1)
+    hub.process_report_abuse(ROOM, &report(vec![genuine()]), alices_provider(), 1)
         .unwrap();
     assert_eq!(hub.abuse_report_message_counts(ROOM).unwrap(), vec![(1, 0)]);
 }
@@ -459,7 +466,8 @@ fn the_store_keeps_none_of_an_attached_messages_content() {
         );
         let mut accepted = report(vec![message]);
         accepted.note = NOTE.into();
-        hub.process_report_abuse(ROOM, &accepted, 1).unwrap();
+        hub.process_report_abuse(ROOM, &accepted, alices_provider(), 1)
+            .unwrap();
         assert_eq!(hub.abuse_report_count(ROOM).unwrap(), 1);
     }
     // Every file the store wrote (the database, and its write-ahead log and index when present).
@@ -515,4 +523,34 @@ fn the_report_path_writes_no_log_line() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn who_may_report_is_settled_before_any_frank_is_read() {
+    // A room this hub franks, under a policy that gives Alice no role: her report with a forged frank is refused as hers
+    // to make, 403, never 422, so a reporter who may not report learns nothing of the franks.
+    let room_policy = || mimi_core::room_policy::RoomPolicy {
+        base: mimi_core::room_policy::BaseRoomPolicy::default(),
+        roles: vec![mimi_core::room_policy::Role {
+            role_index: 1,
+            role_name: "banned".into(),
+            capabilities: Vec::new(),
+            authorized_role_changes: Vec::new(),
+            maximum_participants: None,
+            maximum_active_participants: None,
+        }],
+    };
+    let mut forged = genuine();
+    forged.frank.server_frank[0] ^= 1;
+    let hub = franking_room();
+    hub.set_room_policy(ROOM, &room_policy(), 1).unwrap();
+    let err = hub
+        .process_report_abuse(ROOM, &report(vec![forged.clone()]), alices_provider(), 1)
+        .expect_err("Alice may not report here");
+    assert!(err.is::<super::ReportNotAllowed>(), "{err}");
+    let hub = franking_room();
+    hub.set_room_policy(ROOM, &room_policy(), 1).unwrap();
+    let (status, body) = post(hub, &report(vec![forged])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("report-not-allowed"), "{body}");
 }

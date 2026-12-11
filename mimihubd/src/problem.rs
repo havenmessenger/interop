@@ -230,6 +230,14 @@ pub const FRANKING_TAG_MISSING: ProblemType = ProblemType {
     detail: "The room names this hub's franking agent, so every message carries a franking tag in its Safe AAD (frank_aad). Nothing was delivered.",
 };
 
+/// An abuse report from a reporter who may not report in the room.
+pub const REPORT_NOT_ALLOWED: ProblemType = ProblemType {
+    anchor: "report-not-allowed",
+    title: "The reporter may not report abuse in this room",
+    status: StatusCode::FORBIDDEN,
+    detail: "A report comes from a user of the provider that sends it, for a room this hub hosts, and in a room with a policy the reporter's role must hold canReportAbuse. The report was not recorded.",
+};
+
 /// An abuse report attaching a message whose frank this hub did not make for it.
 pub const ABUSIVE_MESSAGE_UNVERIFIED: ProblemType = ProblemType {
     anchor: "abusive-message-unverified",
@@ -247,7 +255,7 @@ pub const CREDENTIAL_NOT_SUPPORTED: ProblemType = ProblemType {
 };
 
 /// Every problem type, for the page check and the fallback.
-pub const ALL: [&ProblemType; 27] = [
+pub const ALL: [&ProblemType; 28] = [
     &CLIENT_NOT_AUTHENTICATED,
     &CLIENT_RATE_LIMITED,
     &DELIVERY_MODE,
@@ -256,6 +264,7 @@ pub const ALL: [&ProblemType; 27] = [
     &NOT_AN_APPLICATION_MESSAGE,
     &FRANKING_TAG_MISSING,
     &ABUSIVE_MESSAGE_UNVERIFIED,
+    &REPORT_NOT_ALLOWED,
     &CREDENTIAL_NOT_SUPPORTED,
     &KEY_MATERIAL_RATE_LIMITED,
     &NO_LOCAL_MEMBER,

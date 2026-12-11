@@ -81,6 +81,15 @@ divergence = ""
 reason = "A submitMessage that is not a PrivateMessage carrying application content: a PublicMessage, a handshake message, or bytes that are no MLS message."
 
 [[reason]]
+id = "report-not-allowed"
+surfaces_as = "problem report-not-allowed, 403"
+spec = "draft-ietf-mimi-room-policy-04"
+section = "8.3"
+quote = "canReportAbuse - the holder can report a franked instant message as abusive."
+divergence = "DIV-8"
+reason = "A reporter who is not a user of the sending provider, for a room this hub does not host, or whose role in a room with a policy does not hold canReportAbuse, may not report there."
+
+[[reason]]
 id = "abusive-message-unverified"
 surfaces_as = "problem abusive-message-unverified, 422"
 spec = "draft-ietf-mimi-protocol-07"

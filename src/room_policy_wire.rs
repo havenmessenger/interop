@@ -48,6 +48,7 @@ const CAN_BAN: u16 = 0x000a;
 const CAN_KICK: u16 = 0x000c;
 const CAN_CHANGE_USER_ROLE: u16 = 0x000f;
 const CAN_SEND_MESSAGE: u16 = 0x0100;
+const CAN_REPORT_ABUSE: u16 = 0x0103;
 
 /// The hub's capability for a registry value, or `None` for a capability it does not enforce. The registry has about
 /// eighty values (uploads, calls, room attributes and more) and is open to additions; those are for clients, and a role
@@ -67,6 +68,7 @@ pub const fn capability_from_wire(value: u16) -> Option<Capability> {
         CAN_KICK => Some(Capability::Kick),
         CAN_CHANGE_USER_ROLE => Some(Capability::ChangeRole),
         CAN_SEND_MESSAGE => Some(Capability::SendMessage),
+        CAN_REPORT_ABUSE => Some(Capability::ReportAbuse),
         _ => None,
     }
 }
@@ -87,6 +89,7 @@ pub const fn capability_to_wire(capability: Capability) -> u16 {
         Capability::Kick => CAN_KICK,
         Capability::ChangeRole => CAN_CHANGE_USER_ROLE,
         Capability::SendMessage => CAN_SEND_MESSAGE,
+        Capability::ReportAbuse => CAN_REPORT_ABUSE,
     }
 }
 

@@ -6,6 +6,13 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: `reportAbuse` checks who may report before it reads any attached message: the room is one this hub hosts,
+  a named `reportingUser` is a user of the provider that sends the report, and in a room with a policy the reporter's
+  role (0 when unnamed or not listed) holds `canReportAbuse` (room-policy-04 §8.3). Otherwise it answers 403
+  `report-not-allowed` and stores nothing. Lane rooms give the capability to every member role; a room whose roles
+  grant it to no one cannot be reported in. The directory drops `reportAbuse_role_check`.
+- mimi-core: `Capability::ReportAbuse` (`0x0103`) and `RoomPolicy::can_report_abuse`.
+
 - mimihubd: `reportAbuse` validates attached messages only in a room this hub franks. In any other room, or at a hub
   without franking keys, the report is accepted and its messages are counted as unverified; each stored report counts
   its verified and unverified messages (two columns added to `abuse_reports`, 0 for earlier rows). A refused report
