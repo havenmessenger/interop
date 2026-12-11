@@ -213,19 +213,29 @@ finds one.
 
 <a id="div-8"></a>
 
-## DIV-8 - `reportAbuse` reads an attached message as MIMI content only, and keeps none of it; asset download is not implemented
+## DIV-8 - `reportAbuse` reads an attached message as MIMI content only, keeps none of it, and does not check the reporter's `canReportAbuse`; asset download is not implemented
 
 `reportAbuse` (§5.9) has a v1 wire handler (`POST /mimi/pl/reportAbuse/{roomId}`) that accepts and
 stores `reportingUser`/`allegedAbuserUri`/`reasonCode`/`note` in the configured provider store.
 
-A report may attach up to 16 `AbusiveMessage` entries, and the hub validates each as §5.9 describes before it accepts
-the report: it decodes `message_content` as MIMI content and takes its salt and its `senderUri` and `roomUri`
+A report may attach up to 16 `AbusiveMessage` entries. In a room this hub franks (one whose GroupContext names its
+franking agent), the hub validates each as §5.9 describes before it accepts the report: it decodes `message_content` as MIMI content and takes its salt and its `senderUri` and `roomUri`
 extensions, recomputes `franking_tag = HMAC_SHA256(salt, message_content)`, and checks the `Frank` is the one it makes
 for that tag, sender, room and `accepted_timestamp` with the hub key in effect then, signed by one of its franking
 agents (DIV-9). Two checks go beyond the draft's text: the content's room must be the room the report is about, and its
 sender must be the report's `allegedAbuserUri`, so a frank on one member's message cannot back a report against
-another. URIs compare in canonical form. A report with any message that fails is refused whole (400
-`abusive-message-unverified`) and nothing is stored, as is one with messages at a hub that has no franking keys.
+another. URIs compare in canonical form. A report with any message that fails is refused whole (422
+`abusive-message-unverified`) and nothing is stored.
+
+In any other room, or at a hub without franking keys, no message was franked here and none can be checked: the report
+is accepted, its messages are dropped, and the stored row counts them as unverified, the reporter's word rather than
+proof. The row of a report from a franking room counts its messages as verified. mimid (github.com/MarkAtwood/mimid)
+does the same by room, with the same 422; it does not make the two checks above, and it also carries unfranked
+messages in an `abuse_extensions` component of its own, which this hub, reading `abuse_extensions` as opaque, skips.
+
+`canReportAbuse` (room-policy-04 §8.3) is not checked: any provider that can reach the hub may report in a room it
+hosts, whatever the reporter's role there. A report changes nothing but a stored row, and a room's report volume is
+bounded by the table's cap, but the check is owed and is planned separately.
 
 The draft lets `message_content` be the whole application data, an `ApplicationFraming` (the media type of the content
 advertisement in draft-ietf-mls-extensions §6.2) included. This hub reads it as MIMI content alone, so a message behind

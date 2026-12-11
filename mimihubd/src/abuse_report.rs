@@ -1,7 +1,10 @@
-//! A report's attached messages (protocol-07 §5.9). Each `AbusiveMessage` is checked against the frank this hub made
-//! for it: the content names its salt, its sender and its room; the franking tag is the HMAC of the content under the
-//! salt; and the frank must be the one the hub computes for that tag, sender, room and acceptance time, signed by one of
-//! its franking agents. A report is accepted only when every message it attaches passes.
+//! A report's attached messages (protocol-07 §5.9). In a room this hub franks, each `AbusiveMessage` is checked against
+//! the frank this hub made for it: the content names its salt, its sender and its room; the franking tag is the HMAC of
+//! the content under the salt; and the frank must be the one the hub computes for that tag, sender, room and acceptance
+//! time, signed by one of its franking agents. Such a report is accepted only when every message it attaches passes.
+//!
+//! In any other room no message was franked here, so none can be checked: the report is accepted and its messages are
+//! counted as unverified, the reporter's word rather than proof.
 //!
 //! The content is read in memory to check it, and is neither kept nor logged. The hub stores the report's metadata
 //! only.
@@ -18,8 +21,6 @@ use crate::franking::FrankingKeys;
 /// Why a report's attached message is refused. It names the check, never the content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unverified {
-    /// The hub franks nothing, so no attached message can be one it franked.
-    NoKeys,
     /// The message is not MIMI content this hub reads (an `ApplicationFraming` ahead of it included).
     Content,
     /// The content names no sender, or no room.
@@ -35,7 +36,6 @@ pub enum Unverified {
 impl fmt::Display for Unverified {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::NoKeys => "this hub franks no messages",
             Self::Content => "an attached message is not MIMI content",
             Self::NoUri => "an attached message names no sender or no room",
             Self::OtherRoom => "an attached message is from another room",
@@ -47,25 +47,42 @@ impl fmt::Display for Unverified {
 
 impl std::error::Error for Unverified {}
 
-/// Check every message `report` attaches, for the room `room_uri`. A report with none passes.
+/// What a report's attached messages came to: how many were checked against this hub's frank, and how many were taken
+/// unchecked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub verified: usize,
+    pub unverified: usize,
+}
+
+/// Check every message `report` attaches, for the room `room_uri`, which this hub franks when `room_franks`. In a room
+/// it does not frank, or with no keys, every message counts as unverified.
 ///
 /// # Errors
-/// The first check a message fails.
+/// The first check a message fails, in a room this hub franks.
 pub fn check_messages(
     keys: Option<&FrankingKeys>,
+    room_franks: bool,
     room_uri: &str,
     report: &AbuseReport,
-) -> Result<(), Unverified> {
-    if report.messages.is_empty() {
-        return Ok(());
-    }
-    let keys = keys.ok_or(Unverified::NoKeys)?;
+) -> Result<Counts, Unverified> {
+    let attached = report.messages.len();
+    let Some(keys) = keys.filter(|_| room_franks) else {
+        return Ok(Counts {
+            verified: 0,
+            unverified: attached,
+        });
+    };
     let room = canonical(room_uri);
     let abuser = canonical(&report.alleged_abuser_uri.0);
     report
         .messages
         .iter()
-        .try_for_each(|message| check_message(keys, &room, &abuser, message))
+        .try_for_each(|message| check_message(keys, &room, &abuser, message))?;
+    Ok(Counts {
+        verified: attached,
+        unverified: 0,
+    })
 }
 
 fn check_message(

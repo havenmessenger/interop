@@ -144,11 +144,21 @@ fn hub() -> Provider {
         .with_franking(Arc::new(keys()))
 }
 
-/// The check a report fails at the hub, with nothing stored, or `None` when it is recorded.
+/// The check a report fails at the hub, in a room it franks, with nothing stored, or `None` when it is recorded with
+/// every message verified.
 fn refusal(hub: &Provider, report: &AbuseReport) -> Option<Unverified> {
-    match hub.process_report_abuse(ROOM, report, 1) {
+    match hub.record_report_abuse(ROOM, report, true, 1) {
         Ok(()) => {
-            assert_eq!(hub.abuse_report_count(ROOM).unwrap(), 1);
+            let attached = i64::try_from(report.messages.len()).unwrap();
+            let expected = if hub.franking.is_some() {
+                (attached, 0)
+            } else {
+                (0, attached)
+            };
+            assert_eq!(
+                hub.abuse_report_message_counts(ROOM).unwrap(),
+                vec![expected]
+            );
             None
         }
         Err(e) => {
@@ -193,12 +203,27 @@ fn the_uris_compare_in_canonical_form() {
 }
 
 #[test]
-fn a_hub_without_keys_refuses_every_message() {
+fn a_hub_without_keys_counts_every_message_unverified() {
     let plain = Provider::in_memory(DOMAIN).unwrap();
+    let mut forged = genuine();
+    forged.frank.server_frank[0] ^= 1;
+    assert_eq!(refusal(&plain, &report(vec![genuine(), forged])), None);
     assert_eq!(
-        refusal(&plain, &report(vec![genuine()])),
-        Some(Unverified::NoKeys)
+        plain.abuse_report_message_counts(ROOM).unwrap(),
+        vec![(0, 2)]
     );
+}
+
+#[test]
+fn a_room_this_hub_does_not_frank_takes_messages_unverified() {
+    // The room is not one the hub keeps a tree for, so it names no agent of this hub's: nothing it carried was franked
+    // here, and the report is taken with its messages counted as the reporter's word.
+    let hub = hub();
+    let mut forged = genuine();
+    forged.frank.server_frank[0] ^= 1;
+    hub.process_report_abuse(ROOM, &report(vec![forged, genuine()]), 1)
+        .unwrap();
+    assert_eq!(hub.abuse_report_message_counts(ROOM).unwrap(), vec![(0, 2)]);
 }
 
 #[test]
@@ -333,15 +358,84 @@ async fn post(hub: Provider, report: &AbuseReport) -> (StatusCode, String) {
     (status, String::from_utf8_lossy(&body).into_owned())
 }
 
-#[tokio::test]
-async fn the_wire_route_answers_201_for_a_genuine_frank_and_names_the_refusal_otherwise() {
-    let (status, _) = post(hub(), &report(vec![genuine()])).await;
-    assert_eq!(status, StatusCode::CREATED);
+/// A hub keeping `ROOM`'s tree, seeded from Mallory's group, whose GroupContext names this hub's franking agent.
+fn franking_room() -> Provider {
+    use mimi_core::app_components::{encode_component_ids, APP_COMPONENTS, SAFE_AAD};
+    use mimi_core::franking::{FRANKING_AGENT, FRANK_AAD};
+    use mimi_core::protocol_wire::{GroupInfoOption, GroupInfoRepresentation};
+    use openmls::prelude::tls_codec::Serialize as _;
+
+    let hub = hub();
+    hub.add_participant(ROOM, MALLORY, 1).unwrap();
+    let mallory = crate::mls_fixtures::Member::new(MALLORY);
+    let components = vec![
+        (
+            APP_COMPONENTS,
+            encode_component_ids(&[FRANK_AAD, FRANKING_AGENT]),
+        ),
+        (SAFE_AAD, encode_component_ids(&[FRANK_AAD])),
+        (FRANKING_AGENT, keys().published_agent().to_vec()),
+    ];
+    let mut group = mallory.create_group_listing(
+        b"mimi://b.example/g/room",
+        &components,
+        Some(&[FRANK_AAD, FRANKING_AGENT]),
+    );
+    group
+        .self_update(&mallory.provider, &mallory.signer, Default::default())
+        .unwrap();
+    group.merge_pending_commit(&mallory.provider).unwrap();
+    let tree = group
+        .export_ratchet_tree()
+        .tls_serialize_detached()
+        .unwrap();
+    hub.seed_room_tree(
+        ROOM,
+        0,
+        Some(&crate::peer::PeerIdentity::signed("b.example")),
+        &GroupInfoOption {
+            representation: GroupInfoRepresentation::Full,
+            payload: crate::mls_fixtures::group_info_after(&group, &mallory),
+        },
+        &[&[1u8][..], &tree].concat(),
+    );
+    assert!(
+        hub.room_franking(ROOM).unwrap().is_some(),
+        "the room franks here"
+    );
+    hub
+}
+
+#[test]
+fn a_room_this_hub_franks_validates_each_message() {
+    let hub = franking_room();
     let mut forged = genuine();
     forged.frank.server_frank[0] ^= 1;
-    let (status, body) = post(hub(), &report(vec![forged])).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let err = hub
+        .process_report_abuse(ROOM, &report(vec![genuine(), forged]), 1)
+        .expect_err("a forged frank in a room this hub franks");
+    assert_eq!(err.downcast_ref::<Unverified>(), Some(&Unverified::Frank));
+    assert_eq!(hub.abuse_report_count(ROOM).unwrap(), 0);
+    hub.process_report_abuse(ROOM, &report(vec![genuine()]), 1)
+        .unwrap();
+    assert_eq!(hub.abuse_report_message_counts(ROOM).unwrap(), vec![(1, 0)]);
+}
+
+#[tokio::test]
+async fn the_wire_route_answers_201_or_422_by_the_room_and_the_frank() {
+    let mut forged = genuine();
+    forged.frank.server_frank[0] ^= 1;
+    let (status, _) = post(franking_room(), &report(vec![genuine()])).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, body) = post(franking_room(), &report(vec![forged.clone()])).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body.contains("abusive-message-unverified"), "{body}");
+    let (status, _) = post(hub(), &report(vec![forged])).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "a room this hub does not frank"
+    );
 }
 
 #[test]
@@ -408,6 +502,7 @@ fn the_report_path_writes_no_log_line() {
     let path = [
         module,
         body(lib, "pub fn process_report_abuse(", "\n    }\n"),
+        body(lib, "pub(crate) fn record_report_abuse(", "\n    }\n"),
         body(http, "async fn report_abuse_wire(", "\n}\n"),
         body(franking, "pub fn validates(", "\n    }\n"),
     ];

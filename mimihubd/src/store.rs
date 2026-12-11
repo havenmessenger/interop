@@ -240,8 +240,9 @@ CREATE TABLE IF NOT EXISTS room_participants (
 );
 CREATE INDEX IF NOT EXISTS idx_room ON room_participants(room_uri);
 
--- Abuse reports (protocol §5.9; DIV-8). A report's attached AbusiveMessages are validated against this hub's franks
--- before it is stored, and their content is not kept: a row is the report's metadata. reason_code is the raw AbuseType wire value (the draft defines only
+-- Abuse reports (protocol §5.9; DIV-8). In a room this hub franks, a report's attached AbusiveMessages are validated
+-- against its franks before it is stored; in any other room they are counted as unverified. Their content is never
+-- kept: a row is the report's metadata and the two counts (verified_messages, unverified_messages). reason_code is the raw AbuseType wire value (the draft defines only
 -- reserved(0) - no taxonomy is registered yet). note is a UTF8 human-readable string, may be empty.
 -- The schema has no message-body field; this hub takes no automated action on a report.
 CREATE TABLE IF NOT EXISTS abuse_reports (
@@ -521,6 +522,20 @@ impl SqliteStore {
         add_column(&tx, "keypackages", "client", "TEXT NOT NULL DEFAULT ''")?;
         // welcomes gained `room`, the room a Welcome joins. Rows queued before it name none.
         add_column(&tx, "welcomes", "room", "TEXT")?;
+        // abuse_reports gained the counts of the messages a report attached. Rows written before them came from reports
+        // that could attach none.
+        add_column(
+            &tx,
+            "abuse_reports",
+            "verified_messages",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        add_column(
+            &tx,
+            "abuse_reports",
+            "unverified_messages",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
         // welcomes and events gained `ratchet_tree_option`, the tree option a Welcome came with, beside its bytes so a
         // binary that does not read it still serves the Welcome alone. Rows queued before it have none.
         add_column(&tx, "welcomes", "ratchet_tree_option", "BLOB")?;
@@ -1211,21 +1226,21 @@ impl SqliteStore {
     /// there is no eviction policy for this table (unlike the KeyPackage/queue tables): a report is
     /// an incident record, not ephemeral relay state, so once the cap is reached new reports are
     /// refused (fail-closed) rather than silently dropping the oldest one.
+    /// The row holds `report`'s metadata and `messages`, the counts of what it attached; never the messages.
     pub fn record_abuse_report(
         &self,
         room_uri: &str,
-        reporting_user: &str,
-        alleged_abuser_uri: &str,
-        reason_code: u8,
-        note: &str,
+        report: &mimi_core::protocol_wire::AbuseReport,
+        messages: crate::abuse_report::Counts,
         now_unix: u64,
     ) -> anyhow::Result<()> {
         let room_uri = mimi_core::uri::canonical(room_uri);
         let room_uri = room_uri.as_str();
-        let reporting_user = mimi_core::uri::canonical(reporting_user);
+        let reporting_user = mimi_core::uri::canonical(&report.reporting_user.0);
         let reporting_user = reporting_user.as_str();
-        let alleged_abuser_uri = mimi_core::uri::canonical(alleged_abuser_uri);
+        let alleged_abuser_uri = mimi_core::uri::canonical(&report.alleged_abuser_uri.0);
         let alleged_abuser_uri = alleged_abuser_uri.as_str();
+        let (reason_code, note) = (report.reason_code, report.note.as_str());
         let n: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM abuse_reports", [], |r| r.get(0))?;
@@ -1233,18 +1248,31 @@ impl SqliteStore {
             anyhow::bail!("abuse_reports table cap reached ({MAX_ABUSE_REPORTS})");
         }
         self.conn.execute(
-            "INSERT INTO abuse_reports (room_uri, reporting_user, alleged_abuser_uri, reason_code, note, ts) \
-             VALUES (?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO abuse_reports (room_uri, reporting_user, alleged_abuser_uri, reason_code, note, ts, \
+             verified_messages, unverified_messages) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 room_uri,
                 reporting_user,
                 alleged_abuser_uri,
                 reason_code as i64,
                 note,
-                now_unix as i64
+                now_unix as i64,
+                i64::try_from(messages.verified)?,
+                i64::try_from(messages.unverified)?
             ],
         )?;
         Ok(())
+    }
+
+    /// The (verified, unverified) message counts of a room's persisted abuse reports, oldest first (test/inspection
+    /// helper).
+    pub fn abuse_report_message_counts(&self, room_uri: &str) -> anyhow::Result<Vec<(i64, i64)>> {
+        let room_uri = mimi_core::uri::canonical(room_uri);
+        let mut statement = self.conn.prepare(
+            "SELECT verified_messages, unverified_messages FROM abuse_reports WHERE room_uri=?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![room_uri], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Count of persisted abuse reports for a room (test/inspection helper).

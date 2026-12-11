@@ -50,7 +50,7 @@
       "id": "jt-abuse-02",
       "kind": "AbuseReport",
       "outcome": {
-        "haven": "400 abusive-message-unverified: the frank is not this hub's, and the report is not stored (DIV-8)",
+        "haven": "422 abusive-message-unverified: the frank is not this hub's, and the report is not stored (DIV-8); in a room without franking, 201 with the message counted unverified",
         "mimid": "422 unverified-abusive-message; in a room without franking, 200 and logged unverified",
         "operation": "POST /reportAbuse/{roomId} for a franked room",
         "spec": "refused: the frank does not verify"

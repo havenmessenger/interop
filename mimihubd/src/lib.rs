@@ -439,7 +439,8 @@ impl Provider {
                 "groupInfo_joining_code": "DIV-1: a GroupInfoRequest with a joining code is refused; preauthorized users are not read",
                 "assets_ohttp": "DIV-3: v1 is messaging-only",
                 "update_wire_endpoint_mixed_commits": "DIV-10: a Commit is applied when it carries participant-list changes, room-policy changes, or both (one change per policy component; a role list never beside a participant-list change, room-policy-04 §3), alone or with Add and Remove proposals beside it, and in a room whose tree this hub keeps an AppDataUpdate of the did_webvh_heads record (DIV-24) or of app_components (DIV-27: each component it adds listed by every member, each one it drops leaving no state, and a change that sets or removes no state with it made by a committer holding canChangeRoomMembershipStyle); proposals by reference are accepted only when they are the ones this hub holds: a member's leave, or a member's own Update renewing its leaf in a room whose tree this hub keeps, and a Commit that carries only held Updates changes no list and is applied; in a room whose tree this hub keeps, a Commit that only adds or removes clients is applied when each is the committer's own (canAddOwnClient, canRemoveOwnClient) or a kick (canKick) (DIV-25), and a Commit that adds and removes no client and changes no list is applied as the committer renewing its own path (RFC 9420 §12.4), alone, beside held Updates, or with the did_webvh_heads record as a did_webvh member's log move, held to the group rules. A second change of one policy component, a role list beside a participant-list change, a Commit with no change and no held Update in a room whose tree this hub does not keep, a client change alone in such a room, an app_components change in such a room, any other proposal type and any other proposal by reference are refused",
-                "reportAbuse_framed_content": "DIV-8: an attached AbusiveMessage is read as MIMI content, and one whose application data begins with an ApplicationFraming is refused"
+                "reportAbuse_framed_content": "DIV-8: in a room this hub franks, an attached AbusiveMessage is read as MIMI content, and one whose application data begins with an ApplicationFraming is refused",
+                "reportAbuse_role_check": "DIV-8: the reporter's canReportAbuse (room-policy-04 §8.3) is not checked"
             }
         });
         let base = self
@@ -1145,10 +1146,11 @@ impl Provider {
     /// §5.9: persist an abuse report. `alleged_abuser_uri` MUST parse as a MIMI user
     /// URI (fail-closed: a report naming a malformed or non-user target is rejected rather than
     /// recorded against garbage); `reporting_user` may be empty (the draft's "optionally" reporter
-    /// identity - see `AbuseReport`'s own doc comment). Every attached `AbusiveMessage` must carry
-    /// this hub's frank for that message, sent by the alleged abuser in this room
-    /// ([`abuse_report::check_messages`]); a report with one that does not is refused whole, and the
-    /// error is an [`abuse_report::Unverified`]. The draft: "There is no response body. The
+    /// identity - see `AbuseReport`'s own doc comment). In a room this hub franks, every attached
+    /// `AbusiveMessage` must carry this hub's frank for that message, sent by the alleged abuser in
+    /// this room ([`abuse_report::check_messages`]); a report with one that does not is refused whole,
+    /// and the error is an [`abuse_report::Unverified`]. In any other room the messages are counted
+    /// as unverified and the report is accepted. The draft: "There is no response body. The
     /// response code only indicates if the abuse report was accepted, not if any specific automated
     /// or human action was taken." The schema has no message-body field: attached content is not
     /// kept. The caller-supplied note is stored verbatim, and no automated action is taken.
@@ -1158,6 +1160,18 @@ impl Provider {
         report: &mimi_core::protocol_wire::AbuseReport,
         now_unix: u64,
     ) -> anyhow::Result<()> {
+        let room_franks = !report.messages.is_empty() && self.room_franking(room_uri)?.is_some();
+        self.record_report_abuse(room_uri, report, room_franks, now_unix)
+    }
+
+    /// [`Self::process_report_abuse`] for a room this hub franks when `room_franks`.
+    pub(crate) fn record_report_abuse(
+        &self,
+        room_uri: &str,
+        report: &mimi_core::protocol_wire::AbuseReport,
+        room_franks: bool,
+        now_unix: u64,
+    ) -> anyhow::Result<()> {
         let abuser = MimiUri::parse(&report.alleged_abuser_uri.0)?;
         if abuser.kind != Some(MimiKind::User) {
             anyhow::bail!(
@@ -1165,20 +1179,21 @@ impl Provider {
                 report.alleged_abuser_uri.0
             );
         }
-        abuse_report::check_messages(self.franking.as_deref(), room_uri, report)?;
-        self.store.record_abuse_report(
-            room_uri,
-            &report.reporting_user.0,
-            &report.alleged_abuser_uri.0,
-            report.reason_code,
-            &report.note,
-            now_unix,
-        )
+        let counts =
+            abuse_report::check_messages(self.franking.as_deref(), room_franks, room_uri, report)?;
+        self.store
+            .record_abuse_report(room_uri, report, counts, now_unix)
     }
 
     /// Count of persisted abuse reports for a room (test/inspection helper).
     pub fn abuse_report_count(&self, room_uri: &str) -> anyhow::Result<i64> {
         self.store.abuse_report_count(room_uri)
+    }
+
+    /// The (verified, unverified) message counts of a room's persisted abuse reports, oldest first (test/inspection
+    /// helper).
+    pub fn abuse_report_message_counts(&self, room_uri: &str) -> anyhow::Result<Vec<(i64, i64)>> {
+        self.store.abuse_report_message_counts(room_uri)
     }
 
     // ---- M2 / R3: sender authorization (protocol §5.4 / §5.3) ----
@@ -2825,6 +2840,7 @@ mod tests {
         assert!(wire.get("roomPolicy").is_none());
         assert!(dir["unsupported"]["update_wire_endpoint_mixed_commits"].is_string());
         assert!(dir["unsupported"]["reportAbuse_framed_content"].is_string());
+        assert!(dir["unsupported"]["reportAbuse_role_check"].is_string());
     }
 
     #[test]

@@ -234,8 +234,8 @@ pub const FRANKING_TAG_MISSING: ProblemType = ProblemType {
 pub const ABUSIVE_MESSAGE_UNVERIFIED: ProblemType = ProblemType {
     anchor: "abusive-message-unverified",
     title: "An attached message does not carry this hub's frank",
-    status: StatusCode::BAD_REQUEST,
-    detail: "Each AbusiveMessage must be MIMI content naming the alleged abuser and this room, with the frank and acceptance time this hub sent with it. The report was not recorded.",
+    status: StatusCode::UNPROCESSABLE_ENTITY,
+    detail: "In a room this hub franks, each AbusiveMessage must be MIMI content naming the alleged abuser and this room, with the frank and acceptance time this hub sent with it. The report was not recorded.",
 };
 
 /// A KeyPackage whose credential is of a type this hub does not read, so it names no user to bind it to.

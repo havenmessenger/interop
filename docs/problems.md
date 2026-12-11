@@ -139,13 +139,14 @@ message are refused and delivered to no one. A Commit or a proposal goes to `upd
 |---|---|
 | `type` | `https://github.com/havenmessenger/interop/blob/main/docs/problems.md#abusive-message-unverified` |
 | `title` | An attached message does not carry this hub's frank |
-| `status` | 400 |
+| `status` | 422 |
 
-A `reportAbuse` attached an `AbusiveMessage` this hub could not validate (protocol-07 §5.9): its `message_content` is not
-MIMI content naming a sender and a room, the room is not the one the report is about, the sender is not the report's
-`allegedAbuserUri`, or the `Frank` is not the one this hub made for that content, sender, room and `accepted_timestamp`.
-A hub without franking keys answers this to any report with messages. The report was not recorded; send it again
-without the message, or with the message, frank and time as the hub's fan-out carried them.
+A `reportAbuse` for a room this hub franks attached an `AbusiveMessage` it could not validate (protocol-07 §5.9): its
+`message_content` is not MIMI content naming a sender and a room, the room is not the one the report is about, the
+sender is not the report's `allegedAbuserUri`, or the `Frank` is not the one this hub made for that content, sender,
+room and `accepted_timestamp`. The report was not recorded; send it again without the message, or with the message,
+frank and time as the hub's fan-out carried them. In a room this hub does not frank, attached messages are counted as
+unverified and the report is accepted.
 
 ## franking-tag-missing
 

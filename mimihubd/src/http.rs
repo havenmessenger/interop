@@ -839,8 +839,9 @@ fn identifier_answer(found: Option<String>) -> Response {
 
 /// reportAbuse (§5.9, DIV-8). Unlike consent, the draft states no no-oracle privacy
 /// requirement for this endpoint - "the response code only indicates if the abuse report was
-/// accepted" - so a malformed body is a real 400 (`malformed-request`), not a silently-swallowed 201, and so is a
-/// report attaching an `AbusiveMessage` whose frank this hub did not make (`abusive-message-unverified`). `room_id` is the path
+/// accepted" - so a malformed body is a real 400 (`malformed-request`), not a silently-swallowed 201, and a report
+/// for a room this hub franks attaching an `AbusiveMessage` whose frank it did not make is a 422
+/// (`abusive-message-unverified`). `room_id` is the path
 /// segment (the room the report concerns), an opaque routing key like every other wire route
 /// except `submitMessage`.
 async fn report_abuse_wire(

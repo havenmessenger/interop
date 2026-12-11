@@ -6,6 +6,12 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: `reportAbuse` validates attached messages only in a room this hub franks. In any other room, or at a hub
+  without franking keys, the report is accepted and its messages are counted as unverified; each stored report counts
+  its verified and unverified messages (two columns added to `abuse_reports`, 0 for earlier rows). A refused report
+  answers 422 `abusive-message-unverified`, as mimid does, in place of 400. DIVERGENCES DIV-8 also records that
+  `canReportAbuse` is not checked, and the directory lists it as `reportAbuse_role_check`.
+
 - mimihubd: the hub franks (protocol-07 §5.4.1.2). With `MIMI_FRANKING_KEYS`, a TOML file readable by the hub alone
   holding dated HMAC keys and franking agents' Ed25519 seeds, every application message accepted in a room it hosts
   whose GroupContext names one of its agents is franked: the sender's answer (wire and lane) and every copy, local and
