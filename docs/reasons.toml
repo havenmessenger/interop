@@ -81,6 +81,15 @@ divergence = ""
 reason = "A submitMessage that is not a PrivateMessage carrying application content: a PublicMessage, a handshake message, or bytes that are no MLS message."
 
 [[reason]]
+id = "abusive-message-unverified"
+surfaces_as = "problem abusive-message-unverified, 400"
+spec = "draft-ietf-mimi-protocol-07"
+section = "5.9"
+quote = "To validate an allegedly AbusiveMessage, the hub finds the salt, sender URI, and room URI inside the message_content and the accepted_timestamp to recalculate the franking_tag and context."
+divergence = "DIV-8"
+reason = "An abuse report attaches a message whose frank this hub did not make for that content, sender, room and time, or whose sender or room is not the report's, so the report is refused whole."
+
+[[reason]]
 id = "franking-tag-missing"
 surfaces_as = "problem franking-tag-missing, 400; notAllowed on the wire"
 spec = "draft-ietf-mimi-protocol-07"

@@ -23,7 +23,7 @@
 //!   POST /mimi/pl/keyMaterial/:target_user          (§5.2, KeyMaterialRequest/Response bodies)
 //!   POST /mimi/pl/notify/{roomId}                   (§5.5, inbound-receive only, FanoutMessage)
 //!   POST /mimi/pl/identifierQuery                   (§5.8, IdentifierResponse; DIV-4 no-oracle)
-//!   POST /mimi/pl/reportAbuse/:room_id              (§5.9, DIV-8 metadata-only - no AbusiveMessage)
+//!   POST /mimi/pl/reportAbuse/:room_id              (§5.9, DIV-8; an AbusiveMessage must carry this hub's frank)
 //!   POST /mimi/pl/update/:room_id                   (§5.3, a Commit bundle, a leave or an Update; DIV-10)
 //!   POST /mimi/pl/groupInfo/:room_id                (§5.6, external-commit join; DIV-1)
 //! Every refusal (4xx or 5xx) carries an RFC 9457 problem body (`crate::problem`, `docs/problems.md`). Most wire-route
@@ -837,10 +837,10 @@ fn identifier_answer(found: Option<String>) -> Response {
     }
 }
 
-/// reportAbuse (§5.9, DIV-8 metadata-only). Unlike consent, the draft states no no-oracle privacy
+/// reportAbuse (§5.9, DIV-8). Unlike consent, the draft states no no-oracle privacy
 /// requirement for this endpoint - "the response code only indicates if the abuse report was
-/// accepted" - so a genuinely malformed body (undecodable, or attaching an `AbusiveMessage` this
-/// hub cannot verify - DIV-9) is a real 400, not a silently-swallowed 201. `room_id` is the path
+/// accepted" - so a malformed body is a real 400 (`malformed-request`), not a silently-swallowed 201, and so is a
+/// report attaching an `AbusiveMessage` whose frank this hub did not make (`abusive-message-unverified`). `room_id` is the path
 /// segment (the room the report concerns), an opaque routing key like every other wire route
 /// except `submitMessage`.
 async fn report_abuse_wire(
@@ -853,6 +853,9 @@ async fn report_abuse_wire(
     };
     match lock(&p).process_report_abuse(&room_id, &report, now_unix()) {
         Ok(()) => StatusCode::CREATED.into_response(),
+        Err(e) if e.is::<crate::abuse_report::Unverified>() => {
+            crate::problem::ABUSIVE_MESSAGE_UNVERIFIED.response()
+        }
         Err(_) => crate::problem::MALFORMED_REQUEST.response(),
     }
 }
@@ -2128,6 +2131,7 @@ mod tests {
             ),
             reason_code: mimi_core::protocol_wire::ABUSE_TYPE_RESERVED,
             note: "spam".to_string(),
+            messages: Vec::new(),
         };
         let resp = router
             .oneshot(

@@ -213,22 +213,37 @@ finds one.
 
 <a id="div-8"></a>
 
-## DIV-8 - `reportAbuse` is bounded to metadata-only reports; asset download is not implemented
+## DIV-8 - `reportAbuse` reads an attached message as MIMI content only, and keeps none of it; asset download is not implemented
 
 `reportAbuse` (§5.9) has a v1 wire handler (`POST /mimi/pl/reportAbuse/{roomId}`) that accepts and
-stores `reportingUser`/`allegedAbuserUri`/`reasonCode`/`note` in the configured provider store. A
-report attaching one or more `AbusiveMessage` entries is refused (decode error, not silently
-dropped): validating an `AbusiveMessage` requires recalculating its `Frank` against this hub's own
-key material, which this codebase does not build (DIV-9). This hub takes no automated action on an
-accepted report - it is a stored record only, matching the draft's own text ("the response code
-only indicates if the abuse report was accepted, not if any specific automated or human action was
+stores `reportingUser`/`allegedAbuserUri`/`reasonCode`/`note` in the configured provider store.
+
+A report may attach up to 16 `AbusiveMessage` entries, and the hub validates each as §5.9 describes before it accepts
+the report: it decodes `message_content` as MIMI content and takes its salt and its `senderUri` and `roomUri`
+extensions, recomputes `franking_tag = HMAC_SHA256(salt, message_content)`, and checks the `Frank` is the one it makes
+for that tag, sender, room and `accepted_timestamp` with the hub key in effect then, signed by one of its franking
+agents (DIV-9). Two checks go beyond the draft's text: the content's room must be the room the report is about, and its
+sender must be the report's `allegedAbuserUri`, so a frank on one member's message cannot back a report against
+another. URIs compare in canonical form. A report with any message that fails is refused whole (400
+`abusive-message-unverified`) and nothing is stored, as is one with messages at a hub that has no franking keys.
+
+The draft lets `message_content` be the whole application data, an `ApplicationFraming` (the media type of the content
+advertisement in draft-ietf-mls-extensions §6.2) included. This hub reads it as MIMI content alone, so a message behind
+a framing is refused; the clients this hub serves do not frame. The content is read in memory to validate it and is not
+kept or logged: the stored report is its metadata, and no reviewer can read the reported messages from the store.
+Reading what a reporter chose to hand over decrypts nothing, so the hub still holds no message-decryption capability
+and is never a group member. Keeping the content for review would make the hub hold plaintext, a custody change this
+hub does not make.
+
+This hub takes no automated action on an accepted report - it is a stored record only, matching the draft's own text
+("the response code only indicates if the abuse report was accepted, not if any specific automated or human action was
 taken").
 
 Asset download (§5.10) has no v1 handler, wire or JSON.
 
 <a id="div-9"></a>
 
-## DIV-9 - CLOSED for rooms hosted here that name this hub's franking agent; `reportAbuse` cannot validate a franked message yet; the agent is published on the client lane only
+## DIV-9 - CLOSED for rooms hosted here that name this hub's franking agent; the agent is published on the client lane only
 
 **Franking (§5.4.1.2).** With franking keys (`MIMI_FRANKING_KEYS`, `mimihubd/README.md`), the hub franks every
 application message it accepts in a room it hosts whose GroupContext names one of its franking agents: it reads the
@@ -259,9 +274,9 @@ serves it on the client lane (`frankingAgent`), for its own users' founding clie
 document: a founder on another provider has no way to learn it here yet, and the directory entry waits until one needs
 it.
 
-**Abuse reports.** `reportAbuse` still refuses an attached `AbusiveMessage` (DIV-8): validating one, by recomputing its
-`server_frank` from the content's salt, sender and room and the hub key in effect at its `accepted_timestamp`, is not
-built yet.
+**Abuse reports.** `reportAbuse` validates an attached `AbusiveMessage` against the frank this hub made for it,
+recomputing its `server_frank` from the content's salt, sender and room and the hub key in effect at its
+`accepted_timestamp`, and verifying the signature (DIV-8).
 
 A frank another hub makes is carried to this hub's users, never interpreted. When the lane relays a user's message to
 the hub of a room on another provider and that hub answers `success` with a `Frank`, the user is told the message was

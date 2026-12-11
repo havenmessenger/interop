@@ -1,0 +1,423 @@
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use mimi_core::content::{
+    sorted_extensions, to_content08_cbor, Disposition, MimiContent, NestedPart, PartBody,
+};
+use mimi_core::franking::FrankingAgentData;
+use mimi_core::protocol_wire::{AbuseReport, AbusiveMessage, IdentifierUri, ABUSE_TYPE_RESERVED};
+use openmls::prelude::tls_codec::VLBytes;
+use openmls::prelude::{BasicCredential, Ciphersuite};
+use tower::ServiceExt as _;
+
+use super::*;
+use crate::Provider;
+
+const DOMAIN: &str = "hub.example";
+const ROOM: &str = "mimi://hub.example/r/room";
+const MALLORY: &str = "mimi://b.example/u/mallory";
+const ALICE: &str = "mimi://a.example/u/alice";
+const SEED: [u8; 32] = [0x33; 32];
+const SALT: [u8; 16] = [0x5c; 16];
+/// 2027-01-02, after the hub key took effect.
+const AT: u64 = 1_798_848_000_000;
+
+fn key_file(hub_key: [u8; 32]) -> String {
+    format!(
+        "[[hub_key]]\nid = \"k\"\nsince = \"2026-12-01\"\nkey = \"{}\"\n\n\
+         [[signing_key]]\nid = \"a\"\nseed = \"{}\"\n",
+        STANDARD.encode(hub_key),
+        STANDARD.encode(SEED)
+    )
+}
+
+fn keys() -> FrankingKeys {
+    FrankingKeys::parse(&key_file([0x22; 32]), DOMAIN).unwrap()
+}
+
+/// A hub with the same signing key and another hub key: its franks verify, and never as this hub's.
+fn other_hub_keys() -> FrankingKeys {
+    FrankingKeys::parse(&key_file([0x99; 32]), DOMAIN).unwrap()
+}
+
+/// A CBOR text string of fewer than 256 bytes.
+fn cbor_text(text: &str) -> Vec<u8> {
+    let len = text.len();
+    let mut out = if len < 24 {
+        vec![0x60 + u8::try_from(len).unwrap()]
+    } else {
+        vec![0x78, u8::try_from(len).unwrap()]
+    };
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+/// Encoded MIMI content naming `sender` and `room` when given.
+fn content(sender: Option<&str>, room: Option<&str>, text: &str) -> Vec<u8> {
+    let mut extensions = Vec::new();
+    if let Some(sender) = sender {
+        extensions.push((vec![0x01], cbor_text(sender)));
+    }
+    if let Some(room) = room {
+        extensions.push((vec![0x02], cbor_text(room)));
+    }
+    to_content08_cbor(&MimiContent {
+        salt: SALT,
+        replaces: None,
+        topic_id: Vec::new(),
+        expires: None,
+        in_reply_to: None,
+        mimi_extensions: sorted_extensions(extensions),
+        nested_part: NestedPart {
+            disposition: Disposition::Render,
+            language: String::new(),
+            body: PartBody::Single {
+                content_type: "text/plain".into(),
+                content: text.as_bytes().to_vec(),
+            },
+        },
+    })
+    .unwrap()
+}
+
+/// The message as `hub` franked it when it accepted `message_content` from `sender` in `room` at `at`.
+fn franked(
+    hub: &FrankingKeys,
+    message_content: Vec<u8>,
+    sender: &str,
+    room: &str,
+    at: u64,
+) -> AbusiveMessage {
+    let agent_value = FrankingAgentData {
+        franking_signature_key: VLBytes::new(
+            ring::signature::KeyPair::public_key(
+                &ring::signature::Ed25519KeyPair::from_seed_unchecked(&SEED).unwrap(),
+            )
+            .as_ref()
+            .to_vec(),
+        ),
+        credential: BasicCredential::new(DOMAIN.as_bytes().to_vec()).into(),
+    }
+    .encode()
+    .unwrap();
+    let agent = hub
+        .room_agent(
+            &agent_value,
+            Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
+        )
+        .unwrap();
+    let tag = franking_tag(&SALT, &message_content);
+    AbusiveMessage {
+        frank: hub.frank(agent, &tag, sender, room, at).unwrap(),
+        message_content,
+        accepted_timestamp: at,
+    }
+}
+
+/// Mallory's message in the room, as this hub franked it.
+fn genuine() -> AbusiveMessage {
+    franked(
+        &keys(),
+        content(Some(MALLORY), Some(ROOM), "abuse"),
+        MALLORY,
+        ROOM,
+        AT,
+    )
+}
+
+fn report(messages: Vec<AbusiveMessage>) -> AbuseReport {
+    AbuseReport {
+        reporting_user: IdentifierUri(ALICE.into()),
+        alleged_abuser_uri: IdentifierUri(MALLORY.into()),
+        reason_code: ABUSE_TYPE_RESERVED,
+        note: "abuse".into(),
+        messages,
+    }
+}
+
+fn hub() -> Provider {
+    Provider::in_memory(DOMAIN)
+        .unwrap()
+        .with_franking(Arc::new(keys()))
+}
+
+/// The check a report fails at the hub, with nothing stored, or `None` when it is recorded.
+fn refusal(hub: &Provider, report: &AbuseReport) -> Option<Unverified> {
+    match hub.process_report_abuse(ROOM, report, 1) {
+        Ok(()) => {
+            assert_eq!(hub.abuse_report_count(ROOM).unwrap(), 1);
+            None
+        }
+        Err(e) => {
+            assert_eq!(
+                hub.abuse_report_count(ROOM).unwrap(),
+                0,
+                "a refused report is not stored"
+            );
+            Some(
+                *e.downcast_ref::<Unverified>()
+                    .expect("an Unverified refusal"),
+            )
+        }
+    }
+}
+
+#[test]
+fn a_message_this_hub_franked_is_accepted_with_its_report() {
+    assert_eq!(refusal(&hub(), &report(vec![genuine(), genuine()])), None);
+}
+
+#[test]
+fn a_report_without_messages_needs_no_keys() {
+    let plain = Provider::in_memory(DOMAIN).unwrap();
+    assert_eq!(refusal(&plain, &report(Vec::new())), None);
+}
+
+#[test]
+fn the_uris_compare_in_canonical_form() {
+    let message = franked(
+        &keys(),
+        content(
+            Some("MIMI://B.EXAMPLE/u/mallory"),
+            Some("mimi://HUB.example/r/room"),
+            "abuse",
+        ),
+        MALLORY,
+        ROOM,
+        AT,
+    );
+    assert_eq!(refusal(&hub(), &report(vec![message])), None);
+}
+
+#[test]
+fn a_hub_without_keys_refuses_every_message() {
+    let plain = Provider::in_memory(DOMAIN).unwrap();
+    assert_eq!(
+        refusal(&plain, &report(vec![genuine()])),
+        Some(Unverified::NoKeys)
+    );
+}
+
+#[test]
+fn changed_content_is_refused() {
+    let mut message = genuine();
+    message.message_content = content(Some(MALLORY), Some(ROOM), "harmless");
+    assert_eq!(
+        refusal(&hub(), &report(vec![message])),
+        Some(Unverified::Frank)
+    );
+}
+
+#[test]
+fn another_acceptance_time_is_refused() {
+    let mut message = genuine();
+    message.accepted_timestamp += 1;
+    assert_eq!(
+        refusal(&hub(), &report(vec![message])),
+        Some(Unverified::Frank)
+    );
+}
+
+#[test]
+fn a_frank_of_another_hub_key_is_refused() {
+    let message = franked(
+        &other_hub_keys(),
+        content(Some(MALLORY), Some(ROOM), "abuse"),
+        MALLORY,
+        ROOM,
+        AT,
+    );
+    assert_eq!(
+        refusal(&hub(), &report(vec![message])),
+        Some(Unverified::Frank)
+    );
+}
+
+#[test]
+fn a_frank_signed_over_another_context_is_refused() {
+    // The hub's own frank for the same content, made for another sender: the HMAC and the signature both bind it.
+    let message = franked(
+        &keys(),
+        content(Some(MALLORY), Some(ROOM), "abuse"),
+        ALICE,
+        ROOM,
+        AT,
+    );
+    assert_eq!(
+        refusal(&hub(), &report(vec![message])),
+        Some(Unverified::Frank)
+    );
+}
+
+#[test]
+fn a_message_from_another_room_is_refused() {
+    let other = "mimi://hub.example/r/other";
+    let message = franked(
+        &keys(),
+        content(Some(MALLORY), Some(other), "abuse"),
+        MALLORY,
+        other,
+        AT,
+    );
+    assert_eq!(
+        refusal(&hub(), &report(vec![message])),
+        Some(Unverified::OtherRoom)
+    );
+}
+
+#[test]
+fn a_message_from_someone_other_than_the_alleged_abuser_is_refused() {
+    let message = franked(
+        &keys(),
+        content(Some(ALICE), Some(ROOM), "hello"),
+        ALICE,
+        ROOM,
+        AT,
+    );
+    assert_eq!(
+        refusal(&hub(), &report(vec![genuine(), message])),
+        Some(Unverified::OtherSender)
+    );
+}
+
+#[test]
+fn content_naming_no_sender_or_no_room_is_refused() {
+    for (sender, room) in [(None, Some(ROOM)), (Some(MALLORY), None)] {
+        let message = franked(&keys(), content(sender, room, "abuse"), MALLORY, ROOM, AT);
+        assert_eq!(
+            refusal(&hub(), &report(vec![message])),
+            Some(Unverified::NoUri)
+        );
+    }
+}
+
+#[test]
+fn content_this_hub_does_not_read_is_refused() {
+    // MIMI content behind a media type, as an ApplicationFraming would carry it.
+    let mut framed = vec![10];
+    framed.extend_from_slice(b"text/plain");
+    framed.extend(content(Some(MALLORY), Some(ROOM), "abuse"));
+    let message = franked(&keys(), framed, MALLORY, ROOM, AT);
+    assert_eq!(
+        refusal(&hub(), &report(vec![message])),
+        Some(Unverified::Content)
+    );
+}
+
+#[test]
+fn the_franking_tag_is_the_hmac_of_the_message_under_its_salt() {
+    let tag = franking_tag(&SALT, b"message");
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &SALT);
+    assert!(ring::hmac::verify(&key, b"message", &tag).is_ok());
+}
+
+async fn post(hub: Provider, report: &AbuseReport) -> (StatusCode, String) {
+    let router = crate::http::build_router(Arc::new(Mutex::new(hub)));
+    let response = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mimi/pl/reportAbuse/mimi%3A%2F%2Fhub.example%2Fr%2Froom")
+                .body(Body::from(report.encode().unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[tokio::test]
+async fn the_wire_route_answers_201_for_a_genuine_frank_and_names_the_refusal_otherwise() {
+    let (status, _) = post(hub(), &report(vec![genuine()])).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let mut forged = genuine();
+    forged.frank.server_frank[0] ^= 1;
+    let (status, body) = post(hub(), &report(vec![forged])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("abusive-message-unverified"), "{body}");
+}
+
+#[test]
+fn the_store_keeps_none_of_an_attached_messages_content() {
+    const SECRET: &str = "attached-plaintext-7f3a";
+    const NOTE: &str = "stored-note-4c21";
+    let dir = std::env::temp_dir().join(format!("mimihubd-abuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("hub.db");
+    {
+        let hub = Provider::open(DOMAIN, path.to_str().unwrap())
+            .unwrap()
+            .with_franking(Arc::new(keys()));
+        let message = franked(
+            &keys(),
+            content(Some(MALLORY), Some(ROOM), SECRET),
+            MALLORY,
+            ROOM,
+            AT,
+        );
+        let mut accepted = report(vec![message]);
+        accepted.note = NOTE.into();
+        hub.process_report_abuse(ROOM, &accepted, 1).unwrap();
+        assert_eq!(hub.abuse_report_count(ROOM).unwrap(), 1);
+    }
+    // Every file the store wrote (the database, and its write-ahead log and index when present).
+    let mut stored = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        stored.extend(std::fs::read(entry.unwrap().path()).unwrap());
+    }
+    let holds = |needle: &str| stored.windows(needle.len()).any(|w| w == needle.as_bytes());
+    assert!(holds(NOTE), "the scan reads what the store wrote");
+    assert!(
+        !holds(SECRET),
+        "an attached message's content reached the store"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The source of the function `signature` opens in `file`, to its closing brace at `end`.
+fn body<'a>(file: &'a str, signature: &str, end: &str) -> &'a str {
+    let start = file.find(signature).expect(signature);
+    let len = file[start..].find(end).expect(end);
+    &file[start..start + len]
+}
+
+#[test]
+fn the_report_path_writes_no_log_line() {
+    // The hub logs to standard error; nothing on the path a report takes may write there, so attached content can
+    // never reach a log.
+    const WRITERS: [&str; 6] = [
+        "eprintln!",
+        "println!",
+        "eprint!",
+        "dbg!",
+        "tracing::",
+        "log::",
+    ];
+    let module = include_str!("abuse_report.rs");
+    let lib = include_str!("lib.rs");
+    let http = include_str!("http.rs");
+    let franking = include_str!("franking.rs");
+    let path = [
+        module,
+        body(lib, "pub fn process_report_abuse(", "\n    }\n"),
+        body(http, "async fn report_abuse_wire(", "\n}\n"),
+        body(franking, "pub fn validates(", "\n    }\n"),
+    ];
+    for source in path {
+        assert!(source.len() > 200, "the guard reads a whole function");
+        for writer in WRITERS {
+            assert!(
+                !source.contains(writer),
+                "{writer} on the report path:\n{source}"
+            );
+        }
+    }
+}

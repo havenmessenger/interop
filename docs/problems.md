@@ -133,6 +133,20 @@ A `submitMessage` carried something other than an application message as RFC 942
 PrivateMessage whose content type is `application`. A PublicMessage, a Commit, a proposal, or bytes that are no MLS
 message are refused and delivered to no one. A Commit or a proposal goes to `update`.
 
+## abusive-message-unverified
+
+| field | value |
+|---|---|
+| `type` | `https://github.com/havenmessenger/interop/blob/main/docs/problems.md#abusive-message-unverified` |
+| `title` | An attached message does not carry this hub's frank |
+| `status` | 400 |
+
+A `reportAbuse` attached an `AbusiveMessage` this hub could not validate (protocol-07 §5.9): its `message_content` is not
+MIMI content naming a sender and a room, the room is not the one the report is about, the sender is not the report's
+`allegedAbuserUri`, or the `Frank` is not the one this hub made for that content, sender, room and `accepted_timestamp`.
+A hub without franking keys answers this to any report with messages. The report was not recorded; send it again
+without the message, or with the message, frank and time as the hub's fan-out carried them.
+
 ## franking-tag-missing
 
 | field | value |

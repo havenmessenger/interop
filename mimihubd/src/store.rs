@@ -240,9 +240,8 @@ CREATE TABLE IF NOT EXISTS room_participants (
 );
 CREATE INDEX IF NOT EXISTS idx_room ON room_participants(room_uri);
 
--- Abuse reports (protocol §5.9; DIV-8, metadata-only: no attached AbusiveMessage - a report
--- carrying one requires verifying its Frank, which this reference hub does not build (see
--- DIVERGENCES.md DIV-9). reason_code is the raw AbuseType wire value (the draft defines only
+-- Abuse reports (protocol §5.9; DIV-8). A report's attached AbusiveMessages are validated against this hub's franks
+-- before it is stored, and their content is not kept: a row is the report's metadata. reason_code is the raw AbuseType wire value (the draft defines only
 -- reserved(0) - no taxonomy is registered yet). note is a UTF8 human-readable string, may be empty.
 -- The schema has no message-body field; this hub takes no automated action on a report.
 CREATE TABLE IF NOT EXISTS abuse_reports (

@@ -27,8 +27,8 @@
 //! `identifier-request` writes a §5.8 `IdentifierRequest` with one element, a search for `<handle>` as a handle.
 //!
 //! `consent` writes a §5.7 `ConsentEntry` for `requestConsent`: a request, or the cancel of one, from the requester to
-//! the target, for one room or (with no room) any. `abuse-report` writes a §5.9 `AbuseReport` with no message attached
-//! (DIVERGENCES.md, DIV-8). With these a provider can send another provider's hub what a peer sends ours.
+//! the target, for one room or (with no room) any. `abuse-report` writes a §5.9 `AbuseReport` with no message attached.
+//! With these a provider can send another provider's hub what a peer sends ours.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -272,6 +272,7 @@ fn write_abuse_report(
         alleged_abuser_uri: IdentifierUri(alleged.into()),
         reason_code: ABUSE_TYPE_RESERVED,
         note: note.into(),
+        messages: Vec::new(),
     };
     std::fs::write(file, report.encode()?)?;
     Ok(())

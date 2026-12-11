@@ -230,6 +230,14 @@ pub const FRANKING_TAG_MISSING: ProblemType = ProblemType {
     detail: "The room names this hub's franking agent, so every message carries a franking tag in its Safe AAD (frank_aad). Nothing was delivered.",
 };
 
+/// An abuse report attaching a message whose frank this hub did not make for it.
+pub const ABUSIVE_MESSAGE_UNVERIFIED: ProblemType = ProblemType {
+    anchor: "abusive-message-unverified",
+    title: "An attached message does not carry this hub's frank",
+    status: StatusCode::BAD_REQUEST,
+    detail: "Each AbusiveMessage must be MIMI content naming the alleged abuser and this room, with the frank and acceptance time this hub sent with it. The report was not recorded.",
+};
+
 /// A KeyPackage whose credential is of a type this hub does not read, so it names no user to bind it to.
 pub const CREDENTIAL_NOT_SUPPORTED: ProblemType = ProblemType {
     anchor: "credential-not-supported",
@@ -239,7 +247,7 @@ pub const CREDENTIAL_NOT_SUPPORTED: ProblemType = ProblemType {
 };
 
 /// Every problem type, for the page check and the fallback.
-pub const ALL: [&ProblemType; 26] = [
+pub const ALL: [&ProblemType; 27] = [
     &CLIENT_NOT_AUTHENTICATED,
     &CLIENT_RATE_LIMITED,
     &DELIVERY_MODE,
@@ -247,6 +255,7 @@ pub const ALL: [&ProblemType; 26] = [
     &GROUP_MISMATCH,
     &NOT_AN_APPLICATION_MESSAGE,
     &FRANKING_TAG_MISSING,
+    &ABUSIVE_MESSAGE_UNVERIFIED,
     &CREDENTIAL_NOT_SUPPORTED,
     &KEY_MATERIAL_RATE_LIMITED,
     &NO_LOCAL_MEMBER,

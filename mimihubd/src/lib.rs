@@ -15,6 +15,7 @@
 //! [`admin`] and the client lane's in [`client_http`]. Out of v1 scope: assets and OHTTP (§5.10, DIV-3); the rest of
 //! what is not built is in DIVERGENCES.md at the repo root.
 
+pub mod abuse_report;
 pub mod activity;
 pub mod admin;
 pub mod client_http;
@@ -438,7 +439,7 @@ impl Provider {
                 "groupInfo_joining_code": "DIV-1: a GroupInfoRequest with a joining code is refused; preauthorized users are not read",
                 "assets_ohttp": "DIV-3: v1 is messaging-only",
                 "update_wire_endpoint_mixed_commits": "DIV-10: a Commit is applied when it carries participant-list changes, room-policy changes, or both (one change per policy component; a role list never beside a participant-list change, room-policy-04 §3), alone or with Add and Remove proposals beside it, and in a room whose tree this hub keeps an AppDataUpdate of the did_webvh_heads record (DIV-24) or of app_components (DIV-27: each component it adds listed by every member, each one it drops leaving no state, and a change that sets or removes no state with it made by a committer holding canChangeRoomMembershipStyle); proposals by reference are accepted only when they are the ones this hub holds: a member's leave, or a member's own Update renewing its leaf in a room whose tree this hub keeps, and a Commit that carries only held Updates changes no list and is applied; in a room whose tree this hub keeps, a Commit that only adds or removes clients is applied when each is the committer's own (canAddOwnClient, canRemoveOwnClient) or a kick (canKick) (DIV-25), and a Commit that adds and removes no client and changes no list is applied as the committer renewing its own path (RFC 9420 §12.4), alone, beside held Updates, or with the did_webvh_heads record as a did_webvh member's log move, held to the group rules. A second change of one policy component, a role list beside a participant-list change, a Commit with no change and no held Update in a room whose tree this hub does not keep, a client change alone in such a room, an app_components change in such a room, any other proposal type and any other proposal by reference are refused",
-                "reportAbuse_with_abusive_messages": "DIV-9: a report attaching an AbusiveMessage is refused (its Frank cannot yet be verified) - metadata-only reports are accepted"
+                "reportAbuse_framed_content": "DIV-8: an attached AbusiveMessage is read as MIMI content, and one whose application data begins with an ApplicationFraming is refused"
             }
         });
         let base = self
@@ -1141,13 +1142,16 @@ impl Provider {
 
     // ---- report abuse (§5.9, DIV-8) ----
 
-    /// §5.9: persist a metadata-only abuse report. `alleged_abuser_uri` MUST parse as a MIMI user
+    /// §5.9: persist an abuse report. `alleged_abuser_uri` MUST parse as a MIMI user
     /// URI (fail-closed: a report naming a malformed or non-user target is rejected rather than
     /// recorded against garbage); `reporting_user` may be empty (the draft's "optionally" reporter
-    /// identity - see `AbuseReport`'s own doc comment). The draft: "There is no response body. The
+    /// identity - see `AbuseReport`'s own doc comment). Every attached `AbusiveMessage` must carry
+    /// this hub's frank for that message, sent by the alleged abuser in this room
+    /// ([`abuse_report::check_messages`]); a report with one that does not is refused whole, and the
+    /// error is an [`abuse_report::Unverified`]. The draft: "There is no response body. The
     /// response code only indicates if the abuse report was accepted, not if any specific automated
-    /// or human action was taken." The schema has no message-body field. The caller-supplied note
-    /// is stored verbatim, and no automated action is taken.
+    /// or human action was taken." The schema has no message-body field: attached content is not
+    /// kept. The caller-supplied note is stored verbatim, and no automated action is taken.
     pub fn process_report_abuse(
         &self,
         room_uri: &str,
@@ -1161,6 +1165,7 @@ impl Provider {
                 report.alleged_abuser_uri.0
             );
         }
+        abuse_report::check_messages(self.franking.as_deref(), room_uri, report)?;
         self.store.record_abuse_report(
             room_uri,
             &report.reporting_user.0,
@@ -2819,7 +2824,7 @@ mod tests {
         // download and the 4 admin endpoints have no wire route: the directory must not claim one exists.
         assert!(wire.get("roomPolicy").is_none());
         assert!(dir["unsupported"]["update_wire_endpoint_mixed_commits"].is_string());
-        assert!(dir["unsupported"]["reportAbuse_with_abusive_messages"].is_string());
+        assert!(dir["unsupported"]["reportAbuse_framed_content"].is_string());
     }
 
     #[test]

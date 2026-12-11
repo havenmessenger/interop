@@ -15,6 +15,14 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
   new `frankingAgent` answers the agent a founding client names. No key is written to the store or a log, and a key
   file others can read stops the start. DIVERGENCES DIV-9 closes for these rooms; abuse-report validation (DIV-8)
   is still to come.
+- mimihubd: `reportAbuse` takes attached `AbusiveMessage` entries (protocol-07 §5.9), up to 16, and validates each
+  against the frank this hub made for it: the franking tag recomputed from the MIMI content's salt, the content's sender
+  and room (which must be the report's alleged abuser and room), the hub key in effect at its acceptance time, and the
+  agent's signature. A report with one that fails is refused whole with 400 `abusive-message-unverified` and nothing is
+  stored; the content is never stored. DIVERGENCES DIV-8 narrows, and DIV-9's abuse-report gap closes. The directory's
+  `unsupported` entry `reportAbuse_with_abusive_messages` is replaced by `reportAbuse_framed_content`.
+- mimi-core: `AbuseReport` gains `messages` (an API change for code that builds one), with `AbusiveMessage` and
+  `MAX_ABUSIVE_MESSAGES`; `content::extension_uri` reads a content's `senderUri` or `roomUri` extension.
 - mimi-core: `franking` reads a message's franking tag from its Safe AAD and encodes `FrankingAgentData`,
   `ServerFrankingContext` and `FrankingIntegrityTBS`; `FanoutMessage::application_franked` carries a Frank.
 - mimihubd: `fan_out_application` takes the room's agent and the message's tag, and `submit::Acceptance::Accepted`

@@ -2684,10 +2684,72 @@ impl IdentifierResponse {
 pub type AbuseType = u8;
 pub const ABUSE_TYPE_RESERVED: AbuseType = 0;
 
-/// §5.9 `AbuseReport`, the metadata-only case (DIV-8): `AbusiveMessage messages<V>` (each element
-/// requiring a real `Frank` this hub does not verify - DIV-9) MUST be empty. Decoding rejects a
-/// non-empty `messages<V>`, per the draft's own "the hub finds... to recalculate the franking_tag"
-/// validation description. `abuse_extensions` (`AppDataDictionary`) is carried opaque - the same
+/// The most `AbusiveMessage` entries one `AbuseReport` may carry. The draft allows "a handful"; each one costs the hub a
+/// content decode, an HMAC and a signature check.
+pub const MAX_ABUSIVE_MESSAGES: usize = 16;
+
+/// §5.9 `AbusiveMessage`: an allegedly abusive message as its receiver decrypted it, with the `Frank` and the
+/// `accepted_timestamp` the hub's fan-out carried. `message_content` is the MLS application data, the bytes the
+/// sender's `franking_tag` is the HMAC of. The hub that made the frank validates it (see the hub's `reportAbuse`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbusiveMessage {
+    pub message_content: Vec<u8>,
+    pub frank: Frank,
+    pub accepted_timestamp: u64,
+}
+
+impl AbusiveMessage {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), WireError> {
+        VLBytes::new(self.message_content.clone())
+            .tls_serialize(out)
+            .map_err(|e| codec_err("message_content", e))?;
+        self.frank.encode(out)?;
+        out.extend_from_slice(&self.accepted_timestamp.to_be_bytes());
+        Ok(())
+    }
+
+    /// The `AbusiveMessage` at the start of `bytes`, and how many bytes it used.
+    fn decode_prefix(bytes: &[u8]) -> Result<(Self, usize), WireError> {
+        let mut rest = bytes;
+        let message_content = VLBytes::tls_deserialize(&mut rest)
+            .map_err(|e| codec_err("message_content", e))?
+            .as_slice()
+            .to_vec();
+        let frank_bytes = frank_len(rest)?;
+        let frank = Frank::decode(&rest[..frank_bytes])?;
+        rest = &rest[frank_bytes..];
+        let (timestamp, rest) = rest
+            .split_first_chunk::<8>()
+            .ok_or_else(|| WireError::Codec {
+                what: "accepted_timestamp",
+                detail: "truncated".into(),
+            })?;
+        Ok((
+            Self {
+                message_content,
+                frank,
+                accepted_timestamp: u64::from_be_bytes(*timestamp),
+            },
+            bytes.len() - rest.len(),
+        ))
+    }
+
+    /// The content of a `messages<V>` vector: at most [`MAX_ABUSIVE_MESSAGES`] entries, each decoded whole.
+    fn decode_run(mut bytes: &[u8]) -> Result<Vec<Self>, WireError> {
+        let mut budget = RunBudget::with_limits(MAX_ABUSIVE_MESSAGES, MAX_RUN_AGGREGATE_BYTES);
+        let mut messages = Vec::new();
+        while !bytes.is_empty() {
+            let (message, used) = Self::decode_prefix(bytes)?;
+            budget.record("messages", used)?;
+            messages.push(message);
+            bytes = &bytes[used..];
+        }
+        Ok(messages)
+    }
+}
+
+/// §5.9 `AbuseReport`. Each of `messages` is an `AbusiveMessage` the hub validates against the frank it made before it
+/// accepts the report. `abuse_extensions` (`AppDataDictionary`) is carried opaque - the same
 /// choice `id_request_extensions`/`id_response_extensions` make elsewhere in this module - nothing
 /// in this codebase produces or consumes report-extension data.
 ///
@@ -2701,6 +2763,7 @@ pub struct AbuseReport {
     pub alleged_abuser_uri: IdentifierUri,
     pub reason_code: AbuseType,
     pub note: String,
+    pub messages: Vec<AbusiveMessage>,
 }
 
 impl AbuseReport {
@@ -2718,7 +2781,11 @@ impl AbuseReport {
         VLBytes::new(self.note.clone().into_bytes())
             .tls_serialize(&mut out)
             .map_err(|e| codec_err("note", e))?;
-        VLBytes::new(Vec::new()) // messages<V>: always empty (DIV-8, metadata-only)
+        let mut messages = Vec::new();
+        for message in &self.messages {
+            message.encode(&mut messages)?;
+        }
+        VLBytes::new(messages)
             .tls_serialize(&mut out)
             .map_err(|e| codec_err("messages", e))?;
         VLBytes::new(Vec::new()) // abuse_extensions: opaque, always empty
@@ -2754,12 +2821,7 @@ impl AbuseReport {
             bounded_run_input(rest, "messages", MAX_RUN_AGGREGATE_BYTES)?;
         let (messages_blob, _tail) = VLBytes::tls_deserialize_bytes(messages_bounded)
             .map_err(|e| codec_err("messages", e))?;
-        if !messages_blob.as_slice().is_empty() {
-            return Err(WireError::Codec {
-                what: "messages",
-                detail: "non-empty messages require Frank verification".into(),
-            });
-        }
+        let messages = AbusiveMessage::decode_run(messages_blob.as_slice())?;
         let (ext_bounded, rest) =
             bounded_run_input(rest, "abuse_extensions", MAX_RUN_AGGREGATE_BYTES)?;
         let (_ext_blob, _tail) = VLBytes::tls_deserialize_bytes(ext_bounded)
@@ -2775,6 +2837,7 @@ impl AbuseReport {
             alleged_abuser_uri,
             reason_code,
             note,
+            messages,
         })
     }
 }
@@ -2786,6 +2849,10 @@ mod key_material_tests;
 #[cfg(all(test, feature = "test-helpers"))]
 #[path = "protocol_wire_fanout_tests.rs"]
 mod fanout_tests;
+
+#[cfg(test)]
+#[path = "protocol_wire_abuse_tests.rs"]
+mod abuse_tests;
 
 #[cfg(test)]
 #[path = "protocol_wire_frank_tests.rs"]
@@ -4723,6 +4790,7 @@ mod tests {
             alleged_abuser_uri: IdentifierUri("mimi://b.example/u/mallory".to_string()),
             reason_code: ABUSE_TYPE_RESERVED,
             note: "spam in the room".to_string(),
+            messages: Vec::new(),
         };
         let encoded = r.encode().unwrap();
         let decoded = AbuseReport::decode(&encoded).unwrap();
@@ -4739,6 +4807,7 @@ mod tests {
             alleged_abuser_uri: IdentifierUri("mimi://b.example/u/mallory".to_string()),
             reason_code: ABUSE_TYPE_RESERVED,
             note: String::new(),
+            messages: Vec::new(),
         };
         let encoded = r.encode().unwrap();
         let decoded = AbuseReport::decode(&encoded).unwrap();
@@ -4746,28 +4815,30 @@ mod tests {
     }
 
     #[test]
-    fn abuse_report_decode_rejects_nonempty_messages() {
+    fn abuse_report_decode_rejects_a_malformed_message() {
         let r = AbuseReport {
             reporting_user: IdentifierUri("mimi://a.example/u/alice".to_string()),
             alleged_abuser_uri: IdentifierUri("mimi://b.example/u/mallory".to_string()),
             reason_code: ABUSE_TYPE_RESERVED,
             note: String::new(),
+            messages: Vec::new(),
         };
         let mut encoded = r.encode().unwrap();
         // The real (empty) messages<V> window is the second-to-last byte (0x00), immediately
         // before the (also empty, 0x00) abuse_extensions window. Replace it with a non-empty
         // one-byte "message" window to prove decode refuses it rather than silently dropping it.
+        // 0xAA opens a 4-byte length prefix the window does not hold.
         let ext_tag = encoded.pop().unwrap(); // abuse_extensions empty tag
         encoded.pop(); // the real empty messages<V> tag
         encoded.push(0x01); // messages<V> declares 1 byte of content
-        encoded.push(0xAA); // that byte (garbage - decode must reject before even parsing it as an AbusiveMessage)
+        encoded.push(0xAA);
         encoded.push(ext_tag);
         let err =
-            AbuseReport::decode(&encoded).expect_err("non-empty messages<V> must be rejected");
+            AbuseReport::decode(&encoded).expect_err("a malformed AbusiveMessage must be rejected");
         assert!(matches!(
             err,
             WireError::Codec {
-                what: "messages",
+                what: "message_content",
                 ..
             }
         ));
@@ -4780,6 +4851,7 @@ mod tests {
             alleged_abuser_uri: IdentifierUri("mimi://b.example/u/mallory".to_string()),
             reason_code: ABUSE_TYPE_RESERVED,
             note: String::new(),
+            messages: Vec::new(),
         };
         let mut encoded = r.encode().unwrap();
         encoded.push(0xFF);

@@ -890,28 +890,56 @@ pub fn validate_extension_uris(
 ) -> Result<(), ContentError> {
     for (key, value) in entries {
         let (name, enclosing) = match key.as_slice() {
-            [0x01] => ("senderUri", enclosing_sender_uri),
-            [0x02] => ("roomUri", enclosing_room_uri),
+            [SENDER_URI_KEY] => ("senderUri", enclosing_sender_uri),
+            [ROOM_URI_KEY] => ("roomUri", enclosing_room_uri),
             _ => continue,
         };
-        let v: Value = ciborium::de::from_reader(value.as_slice()).map_err(|e| {
-            ContentError::ExtensionUri(format!("the {name} extension is not CBOR: {e}"))
-        })?;
-        match v.as_text() {
-            Some(text) if text == enclosing => {}
-            Some(_) => {
-                return Err(ContentError::ExtensionUri(format!(
+        if uri_text(name, value)? != enclosing {
+            return Err(ContentError::ExtensionUri(format!(
                 "content-10 §4.1: the {name} extension does not match the enclosing protocol's URI"
-            )))
-            }
-            None => {
-                return Err(ContentError::ExtensionUri(format!(
-                    "content-10 §4.1: the {name} extension is not a text string"
-                )))
-            }
+            )));
         }
     }
     Ok(())
+}
+
+/// The `senderUri` extension's key (content-10 §4.1).
+pub const SENDER_URI_KEY: u8 = 0x01;
+/// The `roomUri` extension's key (content-10 §4.1).
+pub const ROOM_URI_KEY: u8 = 0x02;
+
+/// The text of the `senderUri` ([`SENDER_URI_KEY`]) or `roomUri` ([`ROOM_URI_KEY`]) extension in `entries`, or `None`
+/// when the content has none.
+///
+/// # Errors
+/// [`ContentError::ExtensionUri`] for a value that is not a CBOR text string.
+pub fn extension_uri(
+    entries: &[(Vec<u8>, Vec<u8>)],
+    key: u8,
+) -> Result<Option<String>, ContentError> {
+    let name = if key == SENDER_URI_KEY {
+        "senderUri"
+    } else {
+        "roomUri"
+    };
+    entries
+        .iter()
+        .find(|(k, _)| k.as_slice() == [key])
+        .map(|(_, value)| uri_text(name, value))
+        .transpose()
+}
+
+/// The text string a `senderUri` or `roomUri` extension's value encodes.
+fn uri_text(name: &str, value: &[u8]) -> Result<String, ContentError> {
+    let v: Value = ciborium::de::from_reader(value).map_err(|e| {
+        ContentError::ExtensionUri(format!("the {name} extension is not CBOR: {e}"))
+    })?;
+    match v {
+        Value::Text(text) => Ok(text),
+        _ => Err(ContentError::ExtensionUri(format!(
+            "content-10 §4.1: the {name} extension is not a text string"
+        ))),
+    }
 }
 
 /// content-10 §4.5: the `contentHash` of an external part is computed over the content as stored at the URL, which is the

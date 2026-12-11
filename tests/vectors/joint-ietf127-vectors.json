@@ -45,13 +45,12 @@
     },
     {
       "decode": "ok",
-      "decode_haven": "error",
       "description": "as jt-abuse-01 with one AbusiveMessage whose frank is all zero",
       "hex": "186d696d693a2f2f612e6578616d706c652f752f68656e7279186d696d693a2f2f622e6578616d706c652f752f616c696365000c696e7465726f7020746573744073404687505a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5af640f6f6a0850160017818746578742f706c61696e3b636861727365743d7574662d38507265706f72746564206d6573736167650000000000000000000000000000000000000000000000000000000000000000000100000001a1dc0bf2c800",
       "id": "jt-abuse-02",
       "kind": "AbuseReport",
       "outcome": {
-        "haven": "400: refuses any attached message at decode (DIV-8/9)",
+        "haven": "400 abusive-message-unverified: the frank is not this hub's, and the report is not stored (DIV-8)",
         "mimid": "422 unverified-abusive-message; in a room without franking, 200 and logged unverified",
         "operation": "POST /reportAbuse/{roomId} for a franked room",
         "spec": "refused: the frank does not verify"
