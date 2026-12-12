@@ -79,6 +79,13 @@ pub const LANE_ROOM_NAMED_COMPONENT_IDS: [u16; 5] = [
     crate::room_tree::BASE_ROOM_POLICY_COMPONENT,
 ];
 
+/// The components a lane room's `app_components` names besides [`LANE_ROOM_NAMED_COMPONENT_IDS`] when this hub franks
+/// it: `frank_aad` and `franking_agent` (protocol-07 §5.4.1). `safe_aad` itself need not be named (mls-extensions §5).
+pub const FRANKING_COMPONENT_IDS: [u16; 2] = [
+    mimi_core::franking::FRANK_AAD,
+    mimi_core::franking::FRANKING_AGENT,
+];
+
 impl LaneRoomProfile {
     /// The profile with no file: admins add, remove, ban and change roles; members send and may leave; every
     /// participant may add its own further clients; the creator is an admin; external Commits are refused.
@@ -134,10 +141,22 @@ impl LaneRoomProfile {
     /// client puts them in its GroupContext, adding to `app_components` any component of its own it puts there too,
     /// and the hub refuses a seed of the room's tree whose GroupContext differs in policy or list (`seed_check.rs`).
     pub fn components(&self) -> Vec<(u16, Vec<u8>)> {
-        vec![
+        self.components_franked_by(None)
+    }
+
+    /// [`Self::components`] for a room this hub franks with `agent`, the `FrankingAgentData` it publishes, when given
+    /// (protocol-07 §5.4.1): the room's GroupContext also names the agent as its `franking_agent` and lists `frank_aad`
+    /// in its `safe_aad`, and its `app_components` names both franking components, so every member tags each message and
+    /// the hub franks it. With no agent the answer is exactly [`Self::components`].
+    pub fn components_franked_by(&self, agent: Option<&[u8]>) -> Vec<(u16, Vec<u8>)> {
+        let mut named = LANE_ROOM_NAMED_COMPONENT_IDS.to_vec();
+        if agent.is_some() {
+            named.extend(FRANKING_COMPONENT_IDS);
+        }
+        let mut components = vec![
             (
                 mimi_core::app_components::APP_COMPONENTS,
-                mimi_core::app_components::encode_component_ids(&LANE_ROOM_NAMED_COMPONENT_IDS),
+                mimi_core::app_components::encode_component_ids(&named),
             ),
             (
                 crate::room_tree::ROLES_LIST_COMPONENT,
@@ -151,7 +170,15 @@ impl LaneRoomProfile {
                 mimi_core::operational_parameters::OPERATIONAL_POLICY_COMPONENT_ID,
                 self.operational_policy(),
             ),
-        ]
+        ];
+        if let Some(agent) = agent {
+            components.push((
+                mimi_core::app_components::SAFE_AAD,
+                mimi_core::app_components::encode_component_ids(&[mimi_core::franking::FRANK_AAD]),
+            ));
+            components.push((mimi_core::franking::FRANKING_AGENT, agent.to_vec()));
+        }
+        components
     }
 
     fn operational_policy(&self) -> Vec<u8> {
@@ -265,3 +292,7 @@ mod tests;
 #[cfg(test)]
 #[path = "client_lane_rooms_app_components_tests.rs"]
 mod app_components_tests;
+
+#[cfg(test)]
+#[path = "client_lane_rooms_franking_tests.rs"]
+mod franking_tests;

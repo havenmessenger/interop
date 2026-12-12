@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 
-use super::client_lane_tests::{call, lane, lane_with, signed};
+use super::client_lane_tests::{call, lane, lane_over, lane_with, signed};
 use super::tests::bundle_of;
 use super::update_leave_tests::{bobs_leave, bundle, by_value_change, commit_of, list_change};
 use crate::client_lane_rooms::{LaneRoomProfile, ROLE_ADMIN, ROLE_MEMBER};
@@ -82,6 +82,86 @@ async fn the_deployments_profile_decides_the_room() {
     assert!(
         p.external_commits_allowed(&room).unwrap(),
         "PLANT-LANE-PROFILE: the room ignored the deployment's profile"
+    );
+}
+
+/// The components createRoom answered, as (id, data).
+fn answered_components(created: &serde_json::Value) -> Vec<(u16, Vec<u8>)> {
+    created["components"]
+        .as_array()
+        .expect("components")
+        .iter()
+        .map(|component| {
+            (
+                u16::try_from(component["id"].as_u64().unwrap()).unwrap(),
+                STANDARD
+                    .decode(component["data"].as_str().unwrap())
+                    .unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// On a hub with franking keys, createRoom answers the hub's published agent as the room's `franking_agent`, with
+/// `frank_aad` in its `safe_aad` and both franking components named, so the room is franked from its first message; on a
+/// hub with none, neither. Revert check: answer the room's components alone whatever the hub holds, and the franking
+/// hub's room names no agent (PLANT-CREATE-ROOM-FRANKS).
+#[tokio::test]
+async fn create_room_names_the_hubs_franking_agent_when_it_franks() {
+    use mimi_core::app_components::{decode_component_ids, APP_COMPONENTS, SAFE_AAD};
+    use mimi_core::franking::{FRANKING_AGENT, FRANK_AAD};
+    let keys = crate::franking::FrankingKeys::parse(
+        &format!(
+            "[[hub_key]]\nid = \"h\"\nsince = \"2020-01-01\"\nkey = \"{}\"\n[[signing_key]]\nid = \"a\"\nseed = \"{}\"\n",
+            STANDARD.encode([0x21; 32]),
+            STANDARD.encode([0x43; 32])
+        ),
+        "havenmessenger.com",
+    )
+    .unwrap();
+    let hub = crate::Provider::in_memory("havenmessenger.com")
+        .unwrap()
+        .with_franking(std::sync::Arc::new(keys));
+    let agent = hub.published_franking_agent().unwrap().to_vec();
+    let l = lane_over("create-room-franks", hub, LaneRoomProfile::neutral());
+    let (status, created) = call(&l.router, signed(&l.key, "createRoom", ALICE, CREATE)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let components = answered_components(&created);
+    let value = |id: u16| {
+        components
+            .iter()
+            .find(|(held, _)| *held == id)
+            .map(|(_, value)| value.clone())
+    };
+    assert_eq!(
+        value(FRANKING_AGENT),
+        Some(agent),
+        "PLANT-CREATE-ROOM-FRANKS: a franking hub's room names no agent"
+    );
+    assert_eq!(
+        value(SAFE_AAD).as_deref().and_then(decode_component_ids),
+        Some(vec![FRANK_AAD])
+    );
+    let named = value(APP_COMPONENTS)
+        .as_deref()
+        .and_then(decode_component_ids)
+        .unwrap();
+    assert!(
+        named.contains(&FRANK_AAD) && named.contains(&FRANKING_AGENT),
+        "{named:04x?}"
+    );
+
+    let plain = lane("create-room-unfranked");
+    let (status, created) = call(
+        &plain.router,
+        signed(&plain.key, "createRoom", ALICE, CREATE),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        answered_components(&created),
+        LaneRoomProfile::neutral().components(),
+        "a hub that franks nothing answers the room's components alone"
     );
 }
 

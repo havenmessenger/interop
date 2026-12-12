@@ -292,7 +292,9 @@ A room the hub took before it refused other agents, naming an agent it holds no 
 **Publishing the agent.** protocol-07 leaves open how a founding client learns the hub's `FrankingAgentData`. This hub
 serves it on the client lane (`frankingAgent`), for its own users' founding clients. It is not in the directory
 document: a founder on another provider has no way to learn it here yet, and the directory entry waits until one needs
-it.
+it. A room the lane creates names it from the start: on a hub with franking keys, `createRoom` answers the agent as the
+room's `franking_agent`, `frank_aad` in its `safe_aad`, and both franking components in its `app_components`, so a
+client founding the room from the answer founds it franked. A hub without franking keys answers as before.
 
 **Abuse reports.** `reportAbuse` validates an attached `AbusiveMessage` against the frank this hub made for it,
 recomputing its `server_frank` from the content's salt, sender and room and the hub key in effect at its

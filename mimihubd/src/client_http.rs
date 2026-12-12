@@ -519,16 +519,18 @@ async fn create_room(
     if parse::<CreateRoomRequest>(&body).is_none() {
         return crate::problem::MALFORMED_REQUEST.response();
     }
-    match crate::http::lock(&state.provider).lane_create_room(&user.user, &state.rooms, now_unix())
-    {
+    let provider = crate::http::lock(&state.provider);
+    match provider.lane_create_room(&user.user, &state.rooms, now_unix()) {
         Ok(room) => (
             axum::http::StatusCode::CREATED,
             Json(CreatedRoom {
                 room,
                 creator_role: state.rooms.creator_role,
+                // A hub with franking keys has the room name its published agent, so the room is franked from its
+                // first message; a hub with none answers the room's components alone.
                 components: state
                     .rooms
-                    .components()
+                    .components_franked_by(provider.published_franking_agent())
                     .into_iter()
                     .map(|(id, data)| Component {
                         id,

@@ -6,6 +6,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: on a hub with franking keys, `createRoom` answers the hub's published franking agent among the room's
+  components: `franking_agent`, `safe_aad` listing `frank_aad`, and both franking components named in
+  `app_components`. A client founding the room from the answer founds it franked from its first message. A hub without
+  franking keys answers exactly as before.
 - mimihubd: `reportAbuse` checks who may report before it reads any attached message: the room is one this hub hosts,
   a named `reportingUser` is a user of the provider that sends the report, and in a room with a policy the reporter's
   role (0 when unnamed or not listed) holds `canReportAbuse` (room-policy-04 §8.3). Otherwise it answers 403
