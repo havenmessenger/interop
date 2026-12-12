@@ -242,7 +242,10 @@ proof authenticates, and in a room with a policy the reporter's role must hold `
 The role is the one the room's participant list gives the reporter, 0 when it is unnamed or not listed. A room with no
 policy has no role checks, as for sending. Any refusal answers 403 `report-not-allowed`, as mimid's does, and nothing
 is stored. Lane rooms give `canReportAbuse` to every member role. A room whose roles were set before the capability was
-read, or whose creator gave it to no role, cannot be reported in until its roles change.
+read, or whose creator gave it to no role, cannot be reported in until its roles change. A hub's own users have no
+`reportAbuse` route: the provider-wire route names a reporter only through a peer provider, and a user local to this
+hub's domain is not one. A client-lane route that names the lane-authenticated user and runs the same role check is owed
+before any client offers Report.
 
 The draft lets `message_content` be the whole application data, an `ApplicationFraming` (the media type of the content
 advertisement in draft-ietf-mls-extensions §6.2) included. This hub reads it as MIMI content alone, so a message behind
