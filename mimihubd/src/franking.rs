@@ -505,3 +505,7 @@ mod tests;
 #[cfg(test)]
 #[path = "franking_room_tests.rs"]
 mod room_tests;
+
+#[cfg(test)]
+#[path = "franking_vector_tests.rs"]
+mod vector_tests;

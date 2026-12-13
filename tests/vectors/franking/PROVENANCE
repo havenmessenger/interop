@@ -1,0 +1,10 @@
+A frank made by this repository's hub, mimihubd, for a receiver in another implementation to verify.
+
+mimihubd_frank.json
+  Written by mimihubd/src/franking_vector_tests.rs (the_checked_in_frank_vector_is_what_this_hub_makes; run with
+  MIMIHUBD_WRITE_FRANK_VECTOR=1 to write it), through the hub's own FrankingKeys: the published franking agent, and
+  the Frank for a message of the given application data, salt, sender, room and acceptance time
+  (draft-ietf-mimi-protocol section 5.4.1), under the fixed hub key and signing seed the file names. The test requires
+  the file to be exactly what the hub makes, so a change to how the hub franks shows here.
+  The same file, byte for byte, is in github.com/havenmessenger/crypto tests/vectors/franking/, where the receiver's
+  check (check_frank) verifies the frank for the same message sent through that crate's franked send.
