@@ -63,6 +63,14 @@ async fn lane_and_peer(test: &str) -> (Lane, Arc<Mutex<Vec<Seen>>>) {
                 .encode(),
             );
         }
+        // A room its hub has moved on, and one the sender may not send into.
+        if head.starts_with("POST /v1/submitMessage/") && head.contains("moved-on") {
+            let too_old = SubmitMessageResponse::EpochTooOld { current_epoch: 7 };
+            return answer("200 OK", "", &too_old.encode());
+        }
+        if head.starts_with("POST /v1/submitMessage/") && head.contains("closed") {
+            return answer("200 OK", "", &SubmitMessageResponse::NotAllowed.encode());
+        }
         if head.starts_with("POST /v1/submitMessage/") {
             return answer(
                 "200 OK",
@@ -112,6 +120,30 @@ async fn lane_and_peer(test: &str) -> (Lane, Arc<Mutex<Vec<Seen>>>) {
         Some(Arc::new(access)),
     );
     (lane, seen)
+}
+
+/// A room's hub that has moved to a newer epoch says so (protocol-07 §5.4, `epochTooOld`), and the user reads that by its
+/// name, so their client encrypts the message again; a sender the room refuses reads another answer. Revert check:
+/// answer every refusal the same, and a message that only needs sending again reads as one that may not be sent.
+#[tokio::test]
+async fn an_old_epoch_at_the_rooms_hub_is_named() {
+    let (l, _) = lane_and_peer("relay-peer-epoch").await;
+    for (room, status, problem) in [
+        ("moved-on", StatusCode::CONFLICT, "#epoch-too-old"),
+        ("closed", StatusCode::FORBIDDEN, "#not-permitted"),
+    ] {
+        let body = format!(
+            r#"{{"room":"mimi://peer.example/r/{room}","message":"{}"}}"#,
+            STANDARD.encode(b"ciphertext")
+        );
+        let (answered, answer) =
+            call(&l.router, signed(&l.key, "submitMessage", ALICE, &body)).await;
+        assert_eq!(answered, status, "PLANT-RELAY-EPOCH: {room}: {answer}");
+        assert!(
+            answer["type"].as_str().unwrap().ends_with(problem),
+            "{room}: {answer}"
+        );
+    }
 }
 
 fn posted<'a>(seen: &'a [Seen], route: &str) -> Vec<&'a Seen> {

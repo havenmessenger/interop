@@ -125,6 +125,15 @@ quote = ""
 divergence = ""
 reason = "A message for a room whose tree the hub keeps is framed for another group, or for an epoch the room has not reached, which a member would route to another chat or read as a missed Commit."
 
+[[reason]]
+id = "epoch-too-old"
+surfaces_as = "problem epoch-too-old, 409"
+spec = "draft-ietf-mimi-protocol-07"
+section = "5.4"
+quote = "epochTooOld indicates that the hub provider is using a new MLS epoch for the group."
+divergence = "DIV-5"
+reason = "The hub of a room on another provider answered epochTooOld to a message this hub sent it for one of its users: the client catches up, encrypts the message again and sends it."
+
 # --- key material ------------------------------------------------------------------------------------------------
 
 [[reason]]

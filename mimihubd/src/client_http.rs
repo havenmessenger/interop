@@ -745,6 +745,9 @@ async fn relay_submit(
                 .into_response(),
                 Err(_) => crate::problem::UPSTREAM_FAILED.response(),
             },
+            Ok(SubmitMessageResponse::EpochTooOld { .. }) => {
+                crate::problem::EPOCH_TOO_OLD.response()
+            }
             Ok(_) => crate::problem::NOT_PERMITTED.response(),
             Err(_) => crate::problem::UPSTREAM_FAILED.response(),
         },

@@ -18,6 +18,9 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
   requester's provider is told of it with `updateConsent`, so the person who asked learns the answer.
   `consent_revoke_notifies` covers every other revoke: a grant taken back, or a no before anyone asked. It covered both
   before, so a deployment that has it on and wants open requests answered turns the new one on too.
+- mimihubd: a `submitMessage` relayed to a room whose hub answers `epochTooOld` (protocol-07 §5.4) is answered with the new
+  problem `epoch-too-old` (409), where it read as `not-permitted` before: the client encrypts the message again and
+  sends it. DIVERGENCES DIV-5 says that this hub still takes such a message in its own rooms.
 - mimihubd: the log names each provider once per start and proof when its first request is accepted: the domain, and the
   certificate's SHA-256 or the signing key's id. Until now only a refused request was logged.
 - mimihubd-api: `Delivered` and `Notified` gain `reason`, `ConsentChange` gains `message` and `reason`, and the module

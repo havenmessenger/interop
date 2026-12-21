@@ -154,6 +154,12 @@ with `404` and the problem `no-local-member` (DIV-16). A FanoutMessage already d
 `201` and not delivered again, whether the hub resends the same body (§5.5) or the same message with another
 timestamp.
 
+**A message from an earlier epoch** is accepted and fanned out: one sent just before a Commit the hub took first is still
+one the room's members can read, though a member that Commit adds cannot. protocol-07 §5.4 has the answer
+`epochTooOld` for it ("the hub provider is using a new MLS epoch for the group"), and the reference implementation's hub
+gives it. For a room on such a hub the client lane passes the answer on by name (`epoch-too-old`), so a client encrypts
+the message again. This hub will give the answer in its own rooms once the clients it serves do that.
+
 Not built yet:
 
 - **A member's removal, on this side.** A user stays a member of a room on another hub, and keeps getting what its

@@ -214,6 +214,15 @@ pub const GROUP_MISMATCH: ProblemType = ProblemType {
     detail: "Its MLS framing names a group other than the room's, or an epoch past the room's. Nothing was delivered.",
 };
 
+/// A message the room's hub, another provider's, did not take because the room has moved to a newer epoch
+/// (protocol-07 §5.4, `epochTooOld`).
+pub const EPOCH_TOO_OLD: ProblemType = ProblemType {
+    anchor: "epoch-too-old",
+    title: "The room has moved to a newer epoch",
+    status: StatusCode::CONFLICT,
+    detail: "The message was encrypted for an earlier epoch of the room. Nothing was delivered: catch up with the room, encrypt it again and send it.",
+};
+
 /// A message for a room that is not an application message: not a PrivateMessage carrying application content.
 pub const NOT_AN_APPLICATION_MESSAGE: ProblemType = ProblemType {
     anchor: "not-an-application-message",
@@ -255,12 +264,13 @@ pub const CREDENTIAL_NOT_SUPPORTED: ProblemType = ProblemType {
 };
 
 /// Every problem type, for the page check and the fallback.
-pub const ALL: [&ProblemType; 28] = [
+pub const ALL: [&ProblemType; 29] = [
     &CLIENT_NOT_AUTHENTICATED,
     &CLIENT_RATE_LIMITED,
     &DELIVERY_MODE,
     &ACK_PAST_END,
     &GROUP_MISMATCH,
+    &EPOCH_TOO_OLD,
     &NOT_AN_APPLICATION_MESSAGE,
     &FRANKING_TAG_MISSING,
     &ABUSIVE_MESSAGE_UNVERIFIED,

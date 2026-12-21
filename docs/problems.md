@@ -121,6 +121,19 @@ A `submitMessage` for a room whose tree the hub keeps carried an MLS message who
 than the room's, or an epoch the room has not reached. Members route a message to a chat by its group id and read a
 later epoch as a missed Commit, so such a message is delivered to no one. A message from an earlier epoch is taken.
 
+## epoch-too-old
+
+| field | value |
+|---|---|
+| `type` | `https://github.com/havenmessenger/interop/blob/main/docs/problems.md#epoch-too-old` |
+| `title` | The room has moved to a newer epoch |
+| `status` | 409 |
+
+A `submitMessage` on the client lane for a room on another hub, which answered `epochTooOld` (protocol-07 §5.4): the
+room took a Commit after the message was encrypted. Nothing was delivered. The client applies what the room has sent
+since, encrypts the message again and sends it. This hub answers no message of its own rooms this way (DIVERGENCES
+DIV-5).
+
 ## not-an-application-message
 
 | field | value |
