@@ -19,7 +19,7 @@
 //! over.
 
 use mimi_core::consent::{validate_consent_entry, ConsentEntry, ConsentOperation};
-use mimi_core::protocol_wire::encode_consent_entry;
+use mimi_core::protocol_wire::{decode_consent_entry, encode_consent_entry};
 use mimi_core::uri::{MimiKind, MimiUri};
 
 use crate::Provider;
@@ -165,17 +165,42 @@ impl Provider {
                 "requester is not another user's URI",
             )));
         }
-        let answers_request = self.answers_open_request(&entry, now_unix)?;
-        self.record_consent_decision(&entry, now_unix)?;
-        Ok(Ok(self.update_consent_message(&entry, answers_request)?))
+        Ok(Ok(self.decide_consent(&entry, now_unix)?))
     }
 
-    /// Whether the decision `entry`, not recorded yet, answers a request of the same scope that is still open.
-    pub(crate) fn answers_open_request(
+    /// Record the user's decision `entry` and return the `updateConsent` that tells the requester's provider, when there
+    /// is one to send. A revoke that is not told takes the user's own grant of the same scope out of the queue, in the
+    /// same transaction, so a yes that has not left does not arrive after the no. A revoke that is told follows the grant
+    /// in the queue instead, so the provider reads both in order. A grant being sent at that moment may still arrive;
+    /// it then stands at the requester's provider as any grant taken back does.
+    pub(crate) fn decide_consent(
         &self,
         entry: &ConsentEntry,
         now_unix: u64,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<Option<ConsentMessage>> {
+        self.store
+            .atomically(|| -> anyhow::Result<Option<ConsentMessage>> {
+                let answers_request = self.answers_open_request(entry, now_unix)?;
+                self.record_consent_decision(entry, now_unix)?;
+                let message = self.update_consent_message(entry, answers_request)?;
+                if message.is_none() && entry.operation == ConsentOperation::Revoke {
+                    if let Some(domain) = domain_of(&entry.requester_uri) {
+                        self.store.withdraw_queued_consent(&domain, |body| {
+                            decode_consent_entry(body, self.accepted_suites()).is_ok_and(|queued| {
+                                queued.operation == ConsentOperation::Grant
+                                    && queued.requester_uri == entry.requester_uri
+                                    && queued.target_uri == entry.target_uri
+                                    && queued.room_uri == entry.room_uri
+                            })
+                        })?;
+                    }
+                }
+                Ok(message)
+            })?
+    }
+
+    /// Whether the decision `entry`, not recorded yet, answers a request of the same scope that is still open.
+    fn answers_open_request(&self, entry: &ConsentEntry, now_unix: u64) -> anyhow::Result<bool> {
         self.expire_consent_requests(now_unix)?;
         let state = self.store.consent_state(
             &entry.requester_uri,
@@ -188,9 +213,8 @@ impl Provider {
     /// The `updateConsent` that tells the requester's provider of a user's decision `entry`, when there is one to send:
     /// a grant for a requester of another provider, and a revoke when the policy says so: `consent_denial_notifies` for
     /// one that answers a request still open (`answers_request`), `consent_revoke_notifies` for any other (§8: "a
-    /// consent revocation/rejection is typically not communicated"). The lane and the operator route both build it
-    /// here.
-    pub(crate) fn update_consent_message(
+    /// consent revocation/rejection is typically not communicated").
+    fn update_consent_message(
         &self,
         entry: &ConsentEntry,
         answers_request: bool,

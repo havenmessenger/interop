@@ -23,8 +23,9 @@
 //! # room on its own domain can choose (DIVERGENCES DIV-6), so on it admits any authenticated peer: leave it off unless
 //! # every peer is trusted.
 //! consent_provider_grants = false
-//! # Send a revoke to the requester's provider (default false: §8, "typically not communicated").
+//! # Tell the requester's provider of a no to a request still open (default false: §8, "typically not communicated").
 //! consent_denial_notifies = false
+//! # Tell it of any other revoke: a grant taken back, or a no before anyone asked (default false).
 //! consent_revoke_notifies = false
 //! # Keep a user's consent decisions when they opt out (default false: they start over when they opt in again).
 //! consent_kept_at_opt_out = false

@@ -8,12 +8,14 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 - mimihubd: a consent message for another provider always ends, and its user hears how. A `requestConsent` or
   `updateConsent` is queued before it is first sent, so a caller that disconnects or a hub that restarts does not lose it,
-  and a cancel cannot overtake the request it takes back. An address with no provider behind it (its directory answers
-  `404` or `410`) is said in the answer and not retried; a queued message ends after a day at such an address and after
+  and a cancel cannot overtake the request it takes back. A request to an address with no provider behind it (its
+  directory answers `404` or `410`) is said in the answer and not retried; any other message, and a request that had to
+  wait, ends after a day at such an address and after
   the policy's `consent_request_days` at one that never takes it, where it was retried for good before. After the first
   day the attempts are an hour apart. The lane's `consent` and `requestConsent` answers gain an optional `reason`, and
   the provider event stream says `delivered` or `undelivered`, with the message and the reason, when the call that made
-  the message could not. A room's fan-out is unchanged.
+  the message could not. A grant its user takes back before it was sent leaves the queue when the revoke is not told. A
+  room's fan-out is unchanged.
 - mimihubd: a no to an open consent request has a setting of its own, `consent_denial_notifies` (off by default). On, the
   requester's provider is told of it with `updateConsent`, so the person who asked learns the answer.
   `consent_revoke_notifies` covers every other revoke: a grant taken back, or a no before anyone asked. It covered both

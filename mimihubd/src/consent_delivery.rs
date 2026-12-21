@@ -7,12 +7,17 @@
 //! Every message ends, in one of these ways:
 //! - the provider takes it: `delivered`;
 //! - the provider refuses it, or its directory lists no endpoint for it: `undelivered`, `refused`;
-//! - its directory is not there (`404` or `410`): `undelivered`, `no-provider`, at once when the caller's own attempt
-//!   finds that, and after [`NO_PROVIDER_AFTER_MS`] for a message that waited, since a provider may be moving;
+//! - its directory is not there (`404` or `410`): `undelivered`, `no-provider`. A request ends so at once when the
+//!   caller's own attempt finds that, since the address was just given. Every other message, and a request that waited,
+//!   ends so after [`NO_PROVIDER_AFTER_MS`]: a grant, a revoke and a cancel go to a provider that has asked or was asked,
+//!   so a missing directory there is one that is moving or being deployed;
 //! - nothing takes it for `consent_request_days`: `undelivered`, `no-answer`.
 //!
 //! The caller that is still there reads the ending in its answer. For every other message the user it was sent for is
 //! told by an event of the provider stream ([`mimihubd_api::wire::ConsentChange`]).
+//!
+//! One message leaves the queue without an ending: a grant its user takes back before it went, when the revoke itself is
+//! not told (`Provider::decide_consent`). Nobody is told of it, since its user has just decided the other way.
 //!
 //! Only consent messages end by age. A room's fan-out never does: a Commit left out would shut a provider's members out
 //! of the room.
@@ -49,6 +54,12 @@ pub enum Ending {
     Undelivered(&'static str),
 }
 
+/// Whether `row` asks for consent: a `requestConsent` that is a request, not a cancel. The operation is the first byte of
+/// a consent message (protocol-07 §5.7).
+fn is_request(row: &OutboxRow) -> bool {
+    row.body.first() == Some(&u8::from(ConsentOperation::Request))
+}
+
 /// Whether `attempt` ends `row` at `now_ms`, and how; `None` when it is attempted again. `callers_own` is the attempt a
 /// caller waits on. A message is given up after `lapses_after_ms`.
 pub fn ending(
@@ -62,7 +73,9 @@ pub fn ending(
     match attempt {
         Attempt::Delivered => Some(Ending::Delivered),
         Attempt::Refused(_) | Attempt::NoEndpoint(_) => Some(Ending::Undelivered(reason::REFUSED)),
-        Attempt::NoProvider(_) if callers_own || age >= NO_PROVIDER_AFTER_MS => {
+        Attempt::NoProvider(_)
+            if (callers_own && is_request(row)) || age >= NO_PROVIDER_AFTER_MS =>
+        {
             Some(Ending::Undelivered(reason::NO_PROVIDER))
         }
         Attempt::NoProvider(_) | Attempt::Failed { .. } if age >= lapses_after_ms => {

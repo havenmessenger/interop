@@ -132,8 +132,9 @@ not the provider domain §4.1 names.
 
 **Consent messages** (`requestConsent`, `updateConsent`, §5.7) have one queue per provider, with the same answers and
 backoff, and each is queued before it is first sent, so a request and the cancel after it arrive in that order. The draft
-says nothing about one that cannot be delivered. This hub ends it: at once when the user is still waiting and the
-provider's directory is not there (`404` or `410`), after a day when it had to wait for such an address, and after
+says nothing about one that cannot be delivered. This hub ends it: a request at once when the user is still waiting and
+the provider's directory is not there (`404` or `410`), any other message, or a request that had to wait, after a day at
+such an address, and each after
 `consent_request_days` when no attempt was taken. After the first day the attempts are an hour apart. The user it was sent
 for is told how it ended (`mimihubd/src/consent_delivery.rs`).
 

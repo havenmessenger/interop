@@ -122,6 +122,28 @@ impl SqliteStore {
         })?
     }
 
+    /// Take the messages for `domain` that `is_it` picks by their bytes out of the queue. Returns how many went.
+    pub fn withdraw_queued_consent(
+        &self,
+        domain: &str,
+        is_it: impl Fn(&[u8]) -> bool,
+    ) -> anyhow::Result<usize> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, body FROM consent_outbox WHERE domain = ?1")?;
+        let queued = statement
+            .query_map(params![canonical_domain(domain)], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut gone = 0;
+        for (id, _) in queued.iter().filter(|(_, body)| is_it(body)) {
+            self.remove_consent_outbox_row(*id)?;
+            gone += 1;
+        }
+        Ok(gone)
+    }
+
     /// Remove consent row `id` and tell `user` how it ended, both or neither. The event is written only when the
     /// provider stream is on and `user` is a user of this hub.
     pub fn end_consent_outbox_row(

@@ -35,7 +35,8 @@ async fn peer(
         if seen.head.starts_with("GET ") {
             let port = *port_in.lock().unwrap();
             let body = format!(
-                r#"{{"requestConsent": "https://{PEER}:{port}/v1/requestConsent/{{targetDomain}}"}}"#
+                r#"{{"requestConsent": "https://{PEER}:{port}/v1/requestConsent/{{targetDomain}}",
+                    "updateConsent": "https://{PEER}:{port}/v1/updateConsent/{{requesterDomain}}"}}"#
             );
             return answer(directory, "", body.as_bytes());
         }
@@ -60,6 +61,15 @@ fn message(provider: &SharedProvider, cancel: bool) -> ConsentMessage {
         .unwrap()
         .unwrap()
         .expect("a message for another provider")
+}
+
+/// Alice's yes or no to Pat, as the updateConsent for Pat's provider when there is one to send.
+fn decision(provider: &SharedProvider, grant: bool) -> Option<ConsentMessage> {
+    let requester = crate::client_lane_consent::ConsentRequester::User(PAT.into());
+    lock(provider)
+        .lane_decide_consent(ALICE, &requester, None, grant, 1)
+        .unwrap()
+        .unwrap()
 }
 
 fn worker(provider: &SharedProvider, access: &PeerAccess) -> Arc<OutboxWorker> {
@@ -131,6 +141,82 @@ async fn a_request_to_no_provider_is_said_at_once() {
         assert!(head(&provider).is_none(), "{status}: it is still queued");
         assert!(events(&provider).is_empty(), "{status}");
         assert!(posts(&seen).is_empty(), "{status}");
+    }
+}
+
+/// A grant, a revoke or a cancel goes to a provider that has asked or was asked: a directory missing for a moment there
+/// does not end it, and the next attempt delivers it. Revert check: end every message at the caller's own 404, and a yes
+/// is lost for good while its asker waits.
+#[tokio::test]
+async fn a_directory_missing_for_a_moment_does_not_end_an_answer_or_a_cancel() {
+    for what in ["grant", "revoke", "cancel"] {
+        let provider = hub();
+        lock(&provider).policy.consent_revoke_notifies = true;
+        let sent = match what {
+            "grant" => decision(&provider, true).unwrap(),
+            "revoke" => decision(&provider, false).unwrap(),
+            _ => message(&provider, true),
+        };
+        let (away, _) = peer("404 Not Found", "202 Accepted", Duration::ZERO).await;
+        assert_eq!(
+            send(&provider, &away, &sent).await.unwrap(),
+            Some(reason::QUEUED),
+            "PLANT-CONSENT-ANSWER-KEPT: a {what} ended at one missing directory"
+        );
+        let row = head(&provider).expect("it waits for the next attempt");
+        let (back, seen) = peer("200 OK", "202 Accepted", Duration::ZERO).await;
+        assert_eq!(
+            worker(&provider, &back).attempt_and_settle(&row).await,
+            Attempt::Delivered
+        );
+        assert_eq!(posts(&seen), [sent.body], "{what}");
+        let told = events(&provider)
+            .pop()
+            .and_then(|event| event.consent)
+            .unwrap();
+        assert_eq!(
+            (told.state.as_str(), told.message.as_deref()),
+            ("delivered", Some(what))
+        );
+    }
+}
+
+/// A yes that has not left yet goes when its user says no, so the asker is not told yes after the answer became no. When
+/// the no is told, both stay in their order instead. Revert check: leave the grant in the queue, and it is delivered after
+/// the no.
+#[test]
+fn a_grant_taken_back_before_it_went_does_not_go() {
+    for told in [false, true] {
+        let provider = hub();
+        lock(&provider).policy.consent_revoke_notifies = told;
+        let queue = |message: ConsentMessage| {
+            lock(&provider).queue_consent_message(&message).unwrap();
+        };
+        queue(message(&provider, false));
+        queue(decision(&provider, true).unwrap());
+        let revoke = decision(&provider, false);
+        assert_eq!(revoke.is_some(), told);
+        if let Some(revoke) = revoke {
+            queue(revoke);
+        }
+        let mut left = Vec::new();
+        while let Some(row) = head(&provider) {
+            left.push(ConsentOperation::try_from(row.body[0]).unwrap());
+            lock(&provider)
+                .store
+                .remove_consent_outbox_row(row.id)
+                .unwrap();
+        }
+        let expected = if told {
+            vec![
+                ConsentOperation::Request,
+                ConsentOperation::Grant,
+                ConsentOperation::Revoke,
+            ]
+        } else {
+            vec![ConsentOperation::Request]
+        };
+        assert_eq!(left, expected, "PLANT-CONSENT-GRANT-WITHDRAWN: told {told}");
     }
 }
 

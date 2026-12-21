@@ -36,9 +36,9 @@ pub struct OutboxRow {
     pub body: Vec<u8>,
     pub attempts: u32,
     pub next_attempt_ms: u64,
-    /// Which table the row is in, and so where it is posted.
     /// When it was queued, in milliseconds from the UNIX epoch.
     pub enqueued_at_ms: u64,
+    /// Which table the row is in, and so where it is posted.
     pub kind: OutboxKind,
 }
 
