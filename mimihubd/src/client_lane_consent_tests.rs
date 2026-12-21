@@ -139,6 +139,38 @@ fn a_grant_is_sent_to_the_requesters_provider_and_a_revoke_is_not_by_default() {
     assert_eq!(entry(&revoke).operation, ConsentOperation::Revoke);
 }
 
+/// A no to a request that is still open is told by a setting of its own: with it on, the asker's provider hears that
+/// no, and hears nothing when a grant is taken back or a user is blocked beforehand. Revert check: read one setting
+/// for every revoke, and the grant taken back is told too.
+#[test]
+fn a_no_to_an_open_request_is_told_apart_from_a_grant_taken_back() {
+    let mut p = hub();
+    p.policy.consent_denial_notifies = true;
+    peer_request(&p, ZED, NOW);
+    let told = decide(&p, ZED, None, false)
+        .unwrap()
+        .expect("PLANT-CONSENT-DENIAL: a no to an open request was not told");
+    assert_eq!(entry(&told).operation, ConsentOperation::Revoke);
+    decide(&p, ZED, None, true).unwrap();
+    assert_eq!(
+        decide(&p, ZED, None, false).unwrap(),
+        None,
+        "PLANT-CONSENT-TAKEN-BACK: a grant taken back was told"
+    );
+    assert_eq!(
+        decide(&p, YURI, None, false).unwrap(),
+        None,
+        "a user blocked before asking was told"
+    );
+
+    let mut p = hub();
+    p.policy.consent_revoke_notifies = true;
+    peer_request(&p, ZED, NOW);
+    assert_eq!(decide(&p, ZED, None, false).unwrap(), None);
+    decide(&p, ZED, None, true).unwrap();
+    assert!(decide(&p, ZED, None, false).unwrap().is_some());
+}
+
 /// A request made of the user is listed until the user decides, the requester cancels, or it expires; asking again
 /// after it expired renews it. Revert check: list requests whatever their age, and the expired one is still listed.
 #[test]

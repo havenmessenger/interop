@@ -24,6 +24,7 @@
 //! # every peer is trusted.
 //! consent_provider_grants = false
 //! # Send a revoke to the requester's provider (default false: §8, "typically not communicated").
+//! consent_denial_notifies = false
 //! consent_revoke_notifies = false
 //! # Keep a user's consent decisions when they opt out (default false: they start over when they opt in again).
 //! consent_kept_at_opt_out = false
@@ -133,7 +134,10 @@ pub struct HubPolicy {
     pub untracked_rooms: UntrackedRooms,
     /// A lane user may decide for every user of a provider, not only for one user (`client_lane_consent.rs`).
     pub consent_provider_grants: bool,
-    /// A revoke is sent to the requester's provider as `updateConsent`; otherwise only a grant is.
+    /// A no to a request that is still open is sent to the requester's provider as `updateConsent`.
+    pub consent_denial_notifies: bool,
+    /// Any other revoke is sent to the requester's provider too: one that takes back a grant, or that answers no
+    /// request.
     pub consent_revoke_notifies: bool,
     /// A user's consent decisions stay when they opt out; otherwise opting out clears them.
     pub consent_kept_at_opt_out: bool,
@@ -155,6 +159,7 @@ impl Default for HubPolicy {
             external_commit_when_unset: ExternalCommitWhenUnset::default(),
             untracked_rooms: UntrackedRooms::default(),
             consent_provider_grants: false,
+            consent_denial_notifies: false,
             consent_revoke_notifies: false,
             consent_kept_at_opt_out: false,
             consent_request_days: 30,
@@ -212,7 +217,7 @@ impl HubPolicy {
             Discovery::Enrolled => "enrolled",
         };
         format!(
-            "mls_ciphersuites={} identifier_discovery={discovery} require_nonce_on_key_material={} external_commit_when_unset={} untracked_rooms={} consent_provider_grants={} consent_revoke_notifies={} consent_kept_at_opt_out={} consent_request_days={} operator_consent_test_users={} did_webvh={}",
+            "mls_ciphersuites={} identifier_discovery={discovery} require_nonce_on_key_material={} external_commit_when_unset={} untracked_rooms={} consent_provider_grants={} consent_denial_notifies={} consent_revoke_notifies={} consent_kept_at_opt_out={} consent_request_days={} operator_consent_test_users={} did_webvh={}",
             hex_list(&self.mls_ciphersuites),
             self.require_nonce_on_key_material,
             match self.external_commit_when_unset {
@@ -224,6 +229,7 @@ impl HubPolicy {
                 UntrackedRooms::Accept => "accept",
             },
             self.consent_provider_grants,
+            self.consent_denial_notifies,
             self.consent_revoke_notifies,
             self.consent_kept_at_opt_out,
             self.consent_request_days,

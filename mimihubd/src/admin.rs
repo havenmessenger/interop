@@ -261,7 +261,7 @@ async fn take_message(
 /// does not list (`operator-consent-not-a-test-user`, logged); 400 for a request, a cancel, or an entry that does not
 /// validate.
 ///
-/// A grant for a requester of another provider (and a revoke, with `consent_revoke_notifies`) is queued in the outbox as
+/// A grant for a requester of another provider (and a revoke, with `consent_denial_notifies` or `consent_revoke_notifies`) is queued in the outbox as
 /// an `updateConsent` to the requester's provider, as a lane decision is. `updateConsent` on the peer listener is the
 /// other direction: it carries a decision from the target's provider to the requester's, and records only for a
 /// requester of this provider.
@@ -287,7 +287,15 @@ async fn decide_for_local_user(
     ) {
         return axum::http::StatusCode::BAD_REQUEST.into_response();
     }
-    match g.record_consent_decision(&entry, crate::http::now_unix()) {
+    let now = crate::http::now_unix();
+    let answers_request = match g.answers_open_request(&entry, now) {
+        Ok(answers) => answers,
+        Err(error) => {
+            eprintln!("[mimihubd] operator consent: the request is not read: {error}");
+            return crate::problem::INTERNAL_ERROR.response();
+        }
+    };
+    match g.record_consent_decision(&entry, now) {
         Ok(()) => {
             eprintln!(
                 "[mimihubd] operator consent: recorded {:?} by test user {} for {}",
@@ -295,7 +303,7 @@ async fn decide_for_local_user(
             );
             // The requester's provider learns of the decision as it would from the lane: an updateConsent, through the
             // outbox. The decision stands whether or not it is queued.
-            match g.update_consent_message(&entry) {
+            match g.update_consent_message(&entry, answers_request) {
                 Ok(Some(message)) => match g.queue_consent_message(&message) {
                     Ok(()) => eprintln!(
                         "[mimihubd] operator consent: updateConsent queued for {}",

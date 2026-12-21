@@ -8,7 +8,9 @@
 //! the user's own decisions. It is read against the requester URI's domain, which any peer naming a room on its own
 //! domain can choose (DIVERGENCES DIV-6), so on it admits any authenticated peer. A grant to a user of another provider
 //! is sent to that provider as `updateConsent`, so the requester's client knows it may add the user; a revoke is not,
-//! unless `consent_revoke_notifies` (§8: "a consent revocation/rejection is typically not communicated"). Either way
+//! unless the policy says so (§8: "a consent revocation/rejection is typically not communicated"), with a setting
+//! for a no to an open request (`consent_denial_notifies`) and one for any other revoke (`consent_revoke_notifies`):
+//! the first answers someone who asked, the second tells a user that a consent they rely on is gone. Either way
 //! the decision stands: it is the gate.
 //!
 //! A request made of a user stays pending for `consent_request_days`, then is dropped; ignoring one leaves it pending,
@@ -163,26 +165,47 @@ impl Provider {
                 "requester is not another user's URI",
             )));
         }
+        let answers_request = self.answers_open_request(&entry, now_unix)?;
         self.record_consent_decision(&entry, now_unix)?;
-        Ok(Ok(self.update_consent_message(&entry)?))
+        Ok(Ok(self.update_consent_message(&entry, answers_request)?))
+    }
+
+    /// Whether the decision `entry`, not recorded yet, answers a request of the same scope that is still open.
+    pub(crate) fn answers_open_request(
+        &self,
+        entry: &ConsentEntry,
+        now_unix: u64,
+    ) -> anyhow::Result<bool> {
+        self.expire_consent_requests(now_unix)?;
+        let state = self.store.consent_state(
+            &entry.requester_uri,
+            &entry.target_uri,
+            entry.room_uri.as_deref().unwrap_or(""),
+        )?;
+        Ok(state.as_deref() == Some("requested"))
     }
 
     /// The `updateConsent` that tells the requester's provider of a user's decision `entry`, when there is one to send:
-    /// a grant for a requester of another provider, and a revoke too when the policy's `consent_revoke_notifies` says
-    /// so (§8: "a consent revocation/rejection is typically not communicated"). The lane and the operator route both
-    /// build it here.
+    /// a grant for a requester of another provider, and a revoke when the policy says so: `consent_denial_notifies` for
+    /// one that answers a request still open (`answers_request`), `consent_revoke_notifies` for any other (§8: "a
+    /// consent revocation/rejection is typically not communicated"). The lane and the operator route both build it
+    /// here.
     pub(crate) fn update_consent_message(
         &self,
         entry: &ConsentEntry,
+        answers_request: bool,
     ) -> anyhow::Result<Option<ConsentMessage>> {
         let grant = match entry.operation {
             ConsentOperation::Grant => true,
             ConsentOperation::Revoke => false,
             _ => return Ok(None),
         };
-        if self.is_local_user(&entry.requester_uri)
-            || !(grant || self.policy.consent_revoke_notifies)
-        {
+        let told = if answers_request {
+            self.policy.consent_denial_notifies
+        } else {
+            self.policy.consent_revoke_notifies
+        };
+        if self.is_local_user(&entry.requester_uri) || !(grant || told) {
             return Ok(None);
         }
         let domain = domain_of(&entry.requester_uri)

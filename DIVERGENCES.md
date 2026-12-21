@@ -877,7 +877,8 @@ this provider). A decision's scope is §8's `ConsentScope`, one requesting user 
 leaves to the provider is a policy setting: deciding for every user of a provider (`consent_provider_grants`, off; a
 provider grant is read against the requester URI's domain, which any peer naming a room on its own domain can choose
 (DIV-6), so on it admits any authenticated peer, and it is for a deployment where every peer is trusted), telling the
-requester of a revoke (`consent_revoke_notifies`, off: "typically not communicated"), keeping decisions when a user opts
+requester of a no to an open request (`consent_denial_notifies`) or of any other revoke (`consent_revoke_notifies`; both
+off: "typically not communicated"), keeping decisions when a user opts
 out (`consent_kept_at_opt_out`, off), and how long a request stays pending (`consent_request_days`, 30).
 
 A KeyPackage served for one room puts its user only in rooms the user's consent covers. protocol-07 §5.2 has a

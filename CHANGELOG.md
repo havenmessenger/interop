@@ -14,6 +14,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
   day the attempts are an hour apart. The lane's `consent` and `requestConsent` answers gain an optional `reason`, and
   the provider event stream says `delivered` or `undelivered`, with the message and the reason, when the call that made
   the message could not. A room's fan-out is unchanged.
+- mimihubd: a no to an open consent request has a setting of its own, `consent_denial_notifies` (off by default). On, the
+  requester's provider is told of it with `updateConsent`, so the person who asked learns the answer.
+  `consent_revoke_notifies` covers every other revoke: a grant taken back, or a no before anyone asked. It covered both
+  before, so a deployment that has it on and wants open requests answered turns the new one on too.
 - mimihubd: the log names each provider once per start and proof when its first request is accepted: the domain, and the
   certificate's SHA-256 or the signing key's id. Until now only a refused request was logged.
 - mimihubd-api: `Delivered` and `Notified` gain `reason`, `ConsentChange` gains `message` and `reason`, and the module
