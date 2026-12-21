@@ -62,6 +62,8 @@ fn every_kind_and_user_shares_one_gap_free_sequence() {
             target: ALICE.into(),
             room: None,
             state: "requested".into(),
+            message: None,
+            reason: None,
         })
     );
     assert!(store

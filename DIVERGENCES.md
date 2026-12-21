@@ -99,14 +99,16 @@ participant gets the message in its queue, and each other provider with a partic
 outbox, which a worker posts to that provider's `notify`.
 
 - **A Commit** goes to the participants before and after it, so a member it removes is told (§5.5 SHOULD), with an
-  empty `externalProposals`: the hub takes no external Commit, so it has nothing to staple.
+  empty `externalProposals`: the hub takes no external Commit while proposals are held (DIV-1), so none is invalidated
+  and it has nothing to staple.
 - **A Welcome** in the Commit's bundle goes with the bundle's `RatchetTreeOption`, to the provider the hub recorded
   for each `KeyPackageRef` in its secrets when it claimed that KeyPackage, and, for a ref it has no record of, to the
   providers of the users the Commit adds (mimid routes every Welcome that way). The submitter's provider is not left
   out (§5.5). A new member of this provider gets it in its own queue.
 - **Held leave proposals** go when they are held, the first with the rest as `moreProposals`, as the bundle carried
   them (§5.5 MUST).
-- **An application message** goes to every participant but its sender, with no `frank`: this hub franks nothing.
+- **An application message** goes to every participant but its sender, with the hub's `frank` in a room that names its
+  franking agent (DIV-9) and none in any other.
 - The sender's provider is not skipped for its own message: §5.5 does not require the hub to send it back, and asks
   the client and its provider to be ready for one.
 - Fan-out runs after the change is stored and never undoes it: a failure to queue is logged, and the message stays
@@ -115,7 +117,7 @@ outbox, which a worker posts to that provider's `notify`.
 The outbox follows §5.5 as mimid's does, where the draft leaves it open: one FIFO queue per room and destination
 provider, of which only the head is attempted, its bytes fixed so a retry is a byte-identical duplicate; `201`
 delivers it; a `4xx` other than `408` and `429` drops it and logs it; anything else retries after a backoff of 1 s
-doubling to 5 min, or the `Retry-After` asked for, up to a day. Nothing expires while a provider is down; the operator
+doubling to 5 min, or the `Retry-After` asked for, up to a day. A room's fan-out never expires while a provider is down; the operator
 sees each queue (`GET /mimi/v1/outbox`), with its head's last outcome, and can drop one (`dropOutbox`). A request the
 outbound client refuses (a peer whose name resolves into a refused range, or a directory naming another host) is
 retried like any failure, so that room's queue to that provider does not move until the operator changes the
@@ -127,6 +129,13 @@ domain or a subdomain of it as its host, so a directory that points an endpoint 
 protocol-07 §5.1 takes a directory's URLs as given. And the peer's server certificate is checked for the host
 connected to, by the same `dNSName` test DIV-16 applies inbound; for an endpoint on a subdomain that is the subdomain,
 not the provider domain §4.1 names.
+
+**Consent messages** (`requestConsent`, `updateConsent`, §5.7) have one queue per provider, with the same answers and
+backoff, and each is queued before it is first sent, so a request and the cancel after it arrive in that order. The draft
+says nothing about one that cannot be delivered. This hub ends it: at once when the user is still waiting and the
+provider's directory is not there (`404` or `410`), after a day when it had to wait for such an address, and after
+`consent_request_days` when no attempt was taken. After the first day the attempts are an hour apart. The user it was sent
+for is told how it ended (`mimihubd/src/consent_delivery.rs`).
 
 **keyMaterial for a user of another provider** (`mimihubd/src/key_material_proxy.rs`), chosen by the request's
 `targetUser`: the hub forwards it only for a room it hosts and only from a participant whose role may add

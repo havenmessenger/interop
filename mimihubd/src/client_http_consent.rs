@@ -27,69 +27,21 @@ fn refused(refusal: LaneConsentRefusal) -> Response {
     }
 }
 
-/// Send `message` to its provider as this provider; true when it took it. A peer's consent routes answer `202
-/// Accepted` whatever they did with it (protocol-07 §5.7 says nothing back), so any 2xx is taken, and anything else not.
-/// One attempt is made here, so the answer can say whether the provider took it. What a retry can fix (no connection,
-/// a 5xx, a 408, a 429) is then queued in the outbox, which retries it. What a retry cannot fix is final and only
-/// logged: a 4xx refusal, or a directory that lists no such endpoint (the provider does not take this kind of message).
-async fn send(state: &LaneState, message: ConsentMessage) -> bool {
+/// Send `message` to its provider as this provider (`consent_delivery.rs`): whether it took it, and why not. The message
+/// is queued before it is sent, so what a retry can fix goes on without the caller.
+async fn send(
+    state: &LaneState,
+    message: ConsentMessage,
+) -> anyhow::Result<(bool, Option<String>)> {
     let Some(access) = state.peer_access() else {
         eprintln!(
             "[mimihubd] client lane consent: no outbound client, so {} was not sent to {}",
             message.endpoint, message.domain
         );
-        return false;
+        return Ok((false, None));
     };
-    if let Ok(directory) = access
-        .directories
-        .get(&access.client, &message.domain)
-        .await
-    {
-        if let Err(crate::peer_directory::DirectoryError::NoEndpoint(_)) = directory.endpoint(
-            message.endpoint,
-            message.variable,
-            &message.domain,
-            &message.domain,
-        ) {
-            eprintln!(
-                "[mimihubd] client lane consent: {} lists no {} endpoint; not sent, not queued",
-                message.domain, message.endpoint
-            );
-            return false;
-        }
-    }
-    let retry = match crate::client_lane_relay::post_to_peer(
-        &access,
-        &message.domain,
-        message.endpoint,
-        message.variable,
-        &message.domain,
-        message.body.clone(),
-    )
-    .await
-    {
-        Ok((200..=299, _)) => return true,
-        Ok((status, _)) if crate::outbox::refused_for_good(status) => {
-            eprintln!(
-                "[mimihubd] client lane consent: {} refused {} with {status}; not queued",
-                message.domain, message.endpoint
-            );
-            return false;
-        }
-        Ok((status, _)) => format!("answered {status}"),
-        Err(why) => format!("not reached: {why}"),
-    };
-    eprintln!(
-        "[mimihubd] client lane consent: {} {retry} for {}; queued for retry",
-        message.domain, message.endpoint
-    );
-    if let Err(error) = crate::http::lock(&state.provider).queue_consent_message(&message) {
-        eprintln!(
-            "[mimihubd] client lane consent: {} for {} not queued: {error}",
-            message.endpoint, message.domain
-        );
-    }
-    false
+    let not_taken = crate::consent_delivery::send(&state.provider, &access, &message).await?;
+    Ok((not_taken.is_none(), not_taken.map(str::to_owned)))
 }
 
 /// `consent`: the user grants or revokes a requester's access to their KeyPackages.
@@ -123,11 +75,14 @@ pub(super) async fn consent(
         Ok(Err(refusal)) => return refused(refusal),
         Err(error) => return internal("consent", error),
     };
-    let notified = match message {
-        Some(message) => send(&state, message).await,
-        None => false,
+    let (notified, reason) = match message {
+        Some(message) => match send(&state, message).await {
+            Ok(sent) => sent,
+            Err(error) => return internal("consent", error),
+        },
+        None => (false, None),
     };
-    Json(Notified { notified }).into_response()
+    Json(Notified { notified, reason }).into_response()
 }
 
 /// `requestConsent`: the user asks a user for consent, or cancels that request.
@@ -146,13 +101,16 @@ pub(super) async fn request_consent(
         request.cancel,
         now_unix(),
     );
-    let delivered = match asked {
-        Ok(Ok(None)) => true,
-        Ok(Ok(Some(message))) => send(&state, message).await,
+    let (delivered, reason) = match asked {
+        Ok(Ok(None)) => (true, None),
+        Ok(Ok(Some(message))) => match send(&state, message).await {
+            Ok(sent) => sent,
+            Err(error) => return internal("requestConsent", error),
+        },
         Ok(Err(refusal)) => return refused(refusal),
         Err(error) => return internal("requestConsent", error),
     };
-    Json(Delivered { delivered }).into_response()
+    Json(Delivered { delivered, reason }).into_response()
 }
 
 /// `consentRequests`: the requests made of the user and still pending, oldest first.

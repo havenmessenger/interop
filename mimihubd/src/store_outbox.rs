@@ -37,6 +37,8 @@ pub struct OutboxRow {
     pub attempts: u32,
     pub next_attempt_ms: u64,
     /// Which table the row is in, and so where it is posted.
+    /// When it was queued, in milliseconds from the UNIX epoch.
+    pub enqueued_at_ms: u64,
     pub kind: OutboxKind,
 }
 
@@ -131,7 +133,7 @@ impl SqliteStore {
         busy: &[(String, String)],
     ) -> anyhow::Result<Vec<OutboxRow>> {
         let mut statement = self.conn.prepare(
-            "SELECT id, room_uri, domain, body, attempts, next_attempt_ms FROM outbox \
+            "SELECT id, room_uri, domain, body, attempts, next_attempt_ms, enqueued_at_ms FROM outbox \
              WHERE id IN (SELECT MIN(id) FROM outbox GROUP BY room_uri, domain) AND next_attempt_ms <= ?1 \
              ORDER BY id",
         )?;
@@ -144,6 +146,7 @@ impl SqliteStore {
                     body: row.get(3)?,
                     attempts: u32::try_from(row.get::<_, i64>(4)?).unwrap_or(u32::MAX),
                     next_attempt_ms: to_u64(row.get(5)?),
+                    enqueued_at_ms: to_u64(row.get(6)?),
                     kind: OutboxKind::Fanout,
                 })
             })?

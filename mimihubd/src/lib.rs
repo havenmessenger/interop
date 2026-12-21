@@ -25,6 +25,7 @@ pub mod client_lane_events;
 pub mod client_lane_ops;
 pub mod client_lane_relay;
 pub mod client_lane_rooms;
+pub mod consent_delivery;
 mod credential;
 pub use credential::configure_did_webvh;
 mod app_components_update;

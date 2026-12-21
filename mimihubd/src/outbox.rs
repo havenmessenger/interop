@@ -13,8 +13,9 @@
 //!   outbound gate refuses): a failed attempt. The head waits `min(1 s * 2^attempts, 5 min)`, or longer when the peer's
 //!   `Retry-After` asks for it (honoured up to a day), and is tried again with the same bytes.
 //!
-//! Nothing expires: a queue for a provider that is down keeps its order until it is delivered, or until the operator
-//! drops it. Delivery is at least once (a crash between a `201` and the row's removal sends it again), which the
+//! A room's fan-out never expires: its queue for a provider that is down keeps its order until it is delivered, or until
+//! the operator drops it. A consent message does end by age, and the user it was sent for is told how it ended
+//! (`consent_delivery.rs`). Delivery is at least once (a crash between a `201` and the row's removal sends it again), which the
 //! receiver's duplicate rule covers. Queues for different providers run side by side, at most [`MAX_IN_FLIGHT`]
 //! attempts at a time and never two for one queue, so a slow provider holds up only its own queues.
 
@@ -48,6 +49,8 @@ pub enum Attempt {
     Refused(u16),
     /// The destination's directory lists no such endpoint: it does not take this kind of message, so it is dropped.
     NoEndpoint(String),
+    /// A consent message's destination has no directory: it answered this status, `404` or `410`.
+    NoProvider(u16),
     Failed {
         why: String,
         retry_after_ms: Option<u64>,
@@ -180,6 +183,11 @@ impl OutboxWorker {
         };
         let directory = match self.directories.get(&self.client, &row.domain).await {
             Ok(directory) => directory,
+            Err(crate::peer_directory::DirectoryError::Status(status @ (404 | 410)))
+                if matches!(row.kind, OutboxKind::Consent { .. }) =>
+            {
+                return Attempt::NoProvider(status);
+            }
             Err(error) => return failed(error.to_string()),
         };
         let url = match directory.endpoint(endpoint, row.variable(), &row.room_uri, &row.domain) {
@@ -229,6 +237,10 @@ impl OutboxWorker {
 
     /// Write `attempt`'s outcome for `row`, at `now_ms`.
     pub fn settle(&self, row: &OutboxRow, attempt: &Attempt, now_ms: u64) {
+        if matches!(row.kind, OutboxKind::Consent { .. }) {
+            self.settle_consent(row, attempt, now_ms, false, true);
+            return;
+        }
         let provider = self.lock();
         let result = match attempt {
             Attempt::Delivered => {
@@ -259,6 +271,8 @@ impl OutboxWorker {
                 );
                 remove(&provider.store, row)
             }
+            // Only a consent message's attempt comes to this; a fan-out's failure is `Failed`.
+            Attempt::NoProvider(_) => Ok(()),
             Attempt::Failed {
                 why,
                 retry_after_ms,
@@ -277,6 +291,90 @@ impl OutboxWorker {
         };
         if let Err(error) = result {
             eprintln!("[mimihubd] outbox: cannot record an attempt: {error}");
+        }
+    }
+
+    /// Write `attempt`'s outcome for the consent message `row`, at `now_ms`, and answer how it ended, `None` while it
+    /// waits for another attempt. `callers_own` is the attempt a caller waits on; `tell` writes the event that tells the
+    /// user it was sent for, for an ending no caller hears.
+    pub(crate) fn settle_consent(
+        &self,
+        row: &OutboxRow,
+        attempt: &Attempt,
+        now_ms: u64,
+        callers_own: bool,
+        tell: bool,
+    ) -> Option<crate::consent_delivery::Ending> {
+        use crate::consent_delivery::{ending, told, wait_ms, Ending};
+        let provider = self.lock();
+        let lapses_after_ms =
+            u64::from(provider.policy.consent_request_days).saturating_mul(86_400_000);
+        let ended = ending(row, attempt, now_ms, callers_own, lapses_after_ms);
+        let (why, retry_after_ms) = match attempt {
+            Attempt::Delivered => (String::new(), None),
+            Attempt::Refused(status) => (format!("it answered {status}"), None),
+            Attempt::NoEndpoint(endpoint) => {
+                (format!("its directory lists no {endpoint} endpoint"), None)
+            }
+            Attempt::NoProvider(status) => (format!("the directory answered {status}"), None),
+            Attempt::Failed {
+                why,
+                retry_after_ms,
+            } => (why.clone(), *retry_after_ms),
+        };
+        let (what, domain, tried) = (what(row), &row.domain, row.attempts.saturating_add(1));
+        let result = match ended {
+            Some(ended) => {
+                match ended {
+                    Ending::Delivered => {
+                        eprintln!("[mimihubd] outbox: delivered {what} to {domain} (attempt {tried})");
+                    }
+                    Ending::Undelivered(reason) => eprintln!(
+                        "[mimihubd] outbox: gave up on {what} to {domain} at attempt {tried}, {reason} ({why})"
+                    ),
+                }
+                match told(row, ended, provider.accepted_suites()).filter(|_| tell) {
+                    Some((user, change)) => {
+                        provider
+                            .store
+                            .end_consent_outbox_row(row.id, &user, &change, now_ms / 1000)
+                    }
+                    None => provider.store.remove_consent_outbox_row(row.id),
+                }
+            }
+            None => {
+                let delay = wait_ms(row, now_ms, retry_delay_ms(row.attempts, retry_after_ms));
+                eprintln!(
+                    "[mimihubd] outbox: {what} to {domain} failed ({why}); attempt {tried}, next in {} s",
+                    delay / 1000
+                );
+                provider.store.record_consent_outbox_attempt(
+                    row.id,
+                    now_ms.saturating_add(delay),
+                    &why,
+                )
+            }
+        };
+        if let Err(error) = result {
+            eprintln!("[mimihubd] outbox: cannot record an attempt: {error}");
+        }
+        ended
+    }
+
+    /// Tell the user the consent message `row`, already ended, was sent for how it ended.
+    pub(crate) fn tell(&self, row: &OutboxRow, ending: crate::consent_delivery::Ending) {
+        let provider = self.lock();
+        let Some((user, change)) =
+            crate::consent_delivery::told(row, ending, provider.accepted_suites())
+        else {
+            return;
+        };
+        if let Err(error) =
+            provider
+                .store
+                .end_consent_outbox_row(row.id, &user, &change, now_ms() / 1000)
+        {
+            eprintln!("[mimihubd] outbox: cannot say how a consent message ended: {error}");
         }
     }
 

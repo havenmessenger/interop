@@ -7,9 +7,14 @@
 //! never reads it: its rows stay unsent, rather than posted to a peer's `notify`. Each row names the directory endpoint
 //! it goes to and the template variable its value fills. One queue per domain keeps a user's request and a later cancel
 //! or decision to the same provider in order.
+//!
+//! Every message is a row here before it is sent, also one a caller waits on: a caller that goes away, or a hub that
+//! stops, leaves the row to the worker. The first row of a queue is held for its caller's own attempt
+//! ([`SqliteStore::enqueue_consent_to_try`]); a row behind another waits its turn.
 
 use rusqlite::params;
 
+use super::events::ConsentChange;
 use super::outbox::{to_i64, to_u64, OutboxKind, OutboxRow};
 use super::SqliteStore;
 
@@ -73,6 +78,65 @@ impl SqliteStore {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Append a consent message as [`Self::enqueue_consent`] does, for a caller that attempts it itself. `Some` is the
+    /// row, first in its queue and not due to the worker before `held_until_ms`; `None` when others for the domain
+    /// wait before it, and it is left to the worker in its turn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_consent_to_try(
+        &self,
+        endpoint: &str,
+        variable: &str,
+        value: &str,
+        domain: &str,
+        body: &[u8],
+        now_ms: u64,
+        held_until_ms: u64,
+    ) -> anyhow::Result<Option<OutboxRow>> {
+        self.atomically(|| -> anyhow::Result<Option<OutboxRow>> {
+            let id = self.enqueue_consent(endpoint, variable, value, domain, body, now_ms)?;
+            let head: i64 = self.conn.query_row(
+                "SELECT MIN(id) FROM consent_outbox WHERE domain = ?1",
+                params![canonical_domain(domain)],
+                |row| row.get(0),
+            )?;
+            if head != id {
+                return Ok(None);
+            }
+            self.conn.execute(
+                "UPDATE consent_outbox SET next_attempt_ms = ?1 WHERE id = ?2",
+                params![to_i64(held_until_ms), id],
+            )?;
+            Ok(Some(OutboxRow {
+                id,
+                room_uri: value.to_owned(),
+                domain: canonical_domain(domain),
+                body: body.to_vec(),
+                attempts: 0,
+                next_attempt_ms: held_until_ms,
+                enqueued_at_ms: now_ms,
+                kind: OutboxKind::Consent {
+                    endpoint: endpoint.to_owned(),
+                    variable: variable.to_owned(),
+                },
+            }))
+        })?
+    }
+
+    /// Remove consent row `id` and tell `user` how it ended, both or neither. The event is written only when the
+    /// provider stream is on and `user` is a user of this hub.
+    pub fn end_consent_outbox_row(
+        &self,
+        id: i64,
+        user: &str,
+        change: &ConsentChange,
+        now_unix: u64,
+    ) -> anyhow::Result<()> {
+        self.atomically(|| -> anyhow::Result<()> {
+            self.remove_consent_outbox_row(id)?;
+            self.consent_event_for(user, change, now_unix)
+        })?
+    }
+
     /// The head of every consent queue whose head is due at `now_ms`, oldest first, leaving out the domains in `busy`.
     pub fn due_consent_heads(
         &self,
@@ -80,7 +144,8 @@ impl SqliteStore {
         busy: &[String],
     ) -> anyhow::Result<Vec<OutboxRow>> {
         let mut statement = self.conn.prepare(
-            "SELECT id, value, domain, body, attempts, next_attempt_ms, endpoint, variable FROM consent_outbox \
+            "SELECT id, value, domain, body, attempts, next_attempt_ms, endpoint, variable, enqueued_at_ms \
+             FROM consent_outbox \
              WHERE id IN (SELECT MIN(id) FROM consent_outbox GROUP BY domain) AND next_attempt_ms <= ?1 \
              ORDER BY id",
         )?;
@@ -97,6 +162,7 @@ impl SqliteStore {
                         endpoint: row.get(6)?,
                         variable: row.get(7)?,
                     },
+                    enqueued_at_ms: to_u64(row.get(8)?),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;

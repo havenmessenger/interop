@@ -1031,9 +1031,25 @@ impl SqliteStore {
             target: target.to_string(),
             room: (!room_key.is_empty()).then(|| room_key.to_string()),
             state: state.to_string(),
+            message: None,
+            reason: None,
         };
         for user in users {
             Self::append_consent_event_in(&self.conn, user, &change, now_unix)?;
+        }
+        Ok(())
+    }
+
+    /// Add `change` to the stream for `user`, when the stream is on and the user is one of ours.
+    fn consent_event_for(
+        &self,
+        user: &str,
+        change: &ConsentChange,
+        now_unix: u64,
+    ) -> anyhow::Result<()> {
+        if let Some(user) = self.event_user(user) {
+            Self::append_consent_event_in(&self.conn, &user, change, now_unix)?;
+            self.wake_event_readers();
         }
         Ok(())
     }

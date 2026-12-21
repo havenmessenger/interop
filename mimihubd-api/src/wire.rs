@@ -25,6 +25,12 @@ pub enum EventKind {
 /// A consent change: the directional record and its new state. `room` is the room of a room-scoped record. `state` is
 /// `requested` (for the target), `granted` or `revoked` (for the requester), or `withdrawn` (a pending request its
 /// requester took back, for the target).
+///
+/// Two more states tell a user how their own message to another provider ended, when the answer to the call that made it
+/// could not say so yet: `delivered` (the other provider took it) and `undelivered` (it is given up). `message` names
+/// which one: `request`, `cancel`, `grant` or `revoke`. `reason` is there for `undelivered`: [`reason::NO_PROVIDER`],
+/// [`reason::REFUSED`] or [`reason::NO_ANSWER`]. A client that does not know a state leaves the event alone: neither
+/// of the two changes a consent record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsentChange {
     pub requester: String,
@@ -32,6 +38,22 @@ pub struct ConsentChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<String>,
     pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Why a consent message is not with the other provider. A reader takes a value it does not know as no reason given.
+pub mod reason {
+    /// It waits for a later attempt; an event of the provider stream says how it ends.
+    pub const QUEUED: &str = "queued";
+    /// No MIMI provider answers at the address: its directory is not there.
+    pub const NO_PROVIDER: &str = "no-provider";
+    /// The provider answered that it does not take this message.
+    pub const REFUSED: &str = "refused";
+    /// The provider did not take it in all the time it was tried.
+    pub const NO_ANSWER: &str = "no-answer";
 }
 
 /// One event of the provider stream.
@@ -291,10 +313,13 @@ pub struct DecideConsentRequest {
     pub decision: String,
 }
 
-/// Whether the requester's provider took the decision; false when nothing was sent.
+/// Whether the requester's provider took the decision; false when nothing was sent. `reason` says why it was not taken
+/// yet, or will not be, when there was something to send ([`reason`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notified {
     pub notified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// `requestConsent`: the user asks `target` for consent to fetch the target's KeyPackages, optionally for one room;
@@ -309,10 +334,13 @@ pub struct RequestConsentRequest {
     pub cancel: bool,
 }
 
-/// Whether the target's provider took the request: true for a target of this provider, where it is recorded.
+/// Whether the target's provider took the request: true for a target of this provider, where it is recorded. `reason`
+/// says why it was not taken yet, or will not be ([`reason`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Delivered {
     pub delivered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// `consentRequests`: a page of the requests made of the user and still pending, after `after`, oldest first. Its

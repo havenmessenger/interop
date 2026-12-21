@@ -6,6 +6,16 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: a consent message for another provider always ends, and its user hears how. A `requestConsent` or
+  `updateConsent` is queued before it is first sent, so a caller that disconnects or a hub that restarts does not lose it,
+  and a cancel cannot overtake the request it takes back. An address with no provider behind it (its directory answers
+  `404` or `410`) is said in the answer and not retried; a queued message ends after a day at such an address and after
+  the policy's `consent_request_days` at one that never takes it, where it was retried for good before. After the first
+  day the attempts are an hour apart. The lane's `consent` and `requestConsent` answers gain an optional `reason`, and
+  the provider event stream says `delivered` or `undelivered`, with the message and the reason, when the call that made
+  the message could not. A room's fan-out is unchanged.
+- mimihubd-api: `Delivered` and `Notified` gain `reason`, `ConsentChange` gains `message` and `reason`, and the module
+  `wire::reason` names the values (an API change for code that builds one of them field by field).
 - mimihubd: on a hub with franking keys, `createRoom` answers the hub's published franking agent among the room's
   components: `franking_agent`, `safe_aad` listing `frank_aad`, and both franking components named in
   `app_components`. A client founding the room from the answer founds it franked from its first message. A hub without
