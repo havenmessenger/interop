@@ -57,6 +57,7 @@ pub mod outbound;
 pub mod outbox;
 pub mod peer;
 pub mod peer_directory;
+pub mod peers_seen;
 pub mod policy;
 pub mod problem;
 pub mod provider_auth;

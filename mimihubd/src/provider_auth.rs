@@ -35,6 +35,8 @@ pub struct ProviderAuth {
     pub keys: Arc<PeerKeys>,
     pub nonces: NonceLedger,
     pub require_nonce_on_key_material: bool,
+    /// The proofs already named in the log.
+    pub seen: crate::peers_seen::PeersSeen,
 }
 
 /// `router` behind the provider-auth gate, with signatures checked against `keys` and the drafts' default (a nonce is
@@ -46,6 +48,7 @@ pub fn with_provider_auth(router: Router, keys: Arc<PeerKeys>) -> Router {
             keys,
             nonces: NonceLedger::default(),
             require_nonce_on_key_material: false,
+            seen: crate::peers_seen::PeersSeen::default(),
         }),
     )
 }
@@ -95,6 +98,11 @@ async fn gate(auth: &ProviderAuth, request: Request, next: Next) -> Response {
             return crate::problem::NOT_AUTHENTICATED.response();
         }
         let authenticated = named;
+        if let (Some(domain), Some(peer)) = (authenticated.as_deref(), peer) {
+            if let Some(line) = auth.seen.first(domain, &peer.proof()) {
+                eprintln!("{line}");
+            }
+        }
         let mut response = next.run(request).await;
         if let Some(domain) = authenticated {
             response
@@ -158,6 +166,10 @@ async fn gate(auth: &ProviderAuth, request: Request, next: Next) -> Response {
                     i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
                 });
             auth.nonces.record(&verified, seconds)?;
+            let proof = format!("signature, key {}", verified.keyid);
+            if let Some(line) = auth.seen.first(&verified.domain, &proof) {
+                eprintln!("{line}");
+            }
             Ok(verified.domain)
         })
     };

@@ -352,6 +352,7 @@ async fn main() -> anyhow::Result<()> {
                     keys: peer_keys,
                     nonces: mimihubd::signature::NonceLedger::default(),
                     require_nonce_on_key_material,
+                    seen: mimihubd::peers_seen::PeersSeen::default(),
                 }),
             ),
             activity_enabled(resolved["MIMI_ACTIVITY_LOG"].as_deref()),

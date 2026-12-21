@@ -122,7 +122,7 @@ pub struct ClientCaDomains {
     bindings: Option<HashMap<String, Arc<Vec<DomainPattern>>>>,
 }
 
-fn fingerprint(der: &[u8]) -> String {
+pub(crate) fn fingerprint(der: &[u8]) -> String {
     Sha256::digest(der)
         .iter()
         .map(|byte| format!("{byte:02x}"))

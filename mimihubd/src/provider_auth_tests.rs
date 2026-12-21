@@ -169,6 +169,7 @@ fn gated_with(keys: PeerKeys, require_nonce_on_key_material: bool) -> Router {
             keys: Arc::new(keys),
             nonces: NonceLedger::default(),
             require_nonce_on_key_material,
+            seen: crate::peers_seen::PeersSeen::default(),
         }),
     )
 }

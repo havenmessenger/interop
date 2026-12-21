@@ -68,6 +68,18 @@ impl PeerIdentity {
         }
     }
 
+    /// The proof as the log names it: the certificate by its SHA-256 (as `openssl x509 -fingerprint -sha256` has it,
+    /// without the colons), or a signature.
+    pub fn proof(&self) -> String {
+        match &self.proof {
+            Proof::Certificate(end_entity) => format!(
+                "certificate sha256={}",
+                crate::client_ca_domains::fingerprint(end_entity.as_ref())
+            ),
+            Proof::Signed(_) => "signature".to_owned(),
+        }
+    }
+
     /// True when the peer is proven to speak for `domain`: a certificate valid for it as a DNS name, or a signature by
     /// a key published for it. An IP address is never a provider domain.
     pub fn authenticates(&self, domain: &str) -> bool {
