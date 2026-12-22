@@ -417,7 +417,8 @@ be valid for the host connected to. Requests carry
 A peer's endpoints come from its directory, `<base>/.well-known/mimi-protocol-directory`, where the base is
 `https://<domain>` unless `MIMI_PEERS` gives another. Fan-out for other providers waits in the outbox, one queue per
 room and provider, delivered in order by a worker in the hub (`../DIVERGENCES.md`, DIV-5, says what each answer does);
-`GET /mimi/v1/outbox` and `POST /mimi/v1/dropOutbox` on the operator's listener show and drop queues. What goes into
+`GET /mimi/v1/outbox` and `POST /mimi/v1/dropOutbox` on the operator's listener show and drop queues;
+the room's participants here are told what a dropped queue held (`missed_elsewhere`, below). What goes into
 the outbox: an accepted Commit, the Welcome in its bundle, held leave proposals and application messages, for each
 other provider with a participant in the room (DIV-5). Consent messages wait in a queue of their own per provider,
 are queued before they are first sent, and end by age where a room's fan-out does not (DIV-5). A `keyMaterial` request for another provider's user, for a room
@@ -465,11 +466,12 @@ A refused request is a 401 `client-not-authenticated`; past 600 requests a minut
 | `frankingAgent` | `{}` → `{agent?}` | The franking agent this hub publishes for new rooms: the TLS-encoded `FrankingAgentData` (protocol-07 §5.4.1), base64, left out when the hub franks nothing (`MIMI_FRANKING_KEYS`). A client founding a room here names it as the GroupContext's `franking_agent`, with `frank_aad` in `app_components` and `safe_aad`; the hub then franks every message in the room, and refuses one without a franking tag (400 `franking-tag-missing`). |
 | `keyPackageCount` | `{client?}` → `{one_time, last_resort}` | How many unexpired one-time KeyPackages the user has here, and whether a last-resort one is: what the client reads to know when to publish more. With `client`, only that client's; without, every one of the user's. |
 | `withdrawKeyPackages` | `{client?}` → `{count}` | Removes them; no one can claim the user's KeyPackages after. With `client`, only that client's, leaving the user's other clients' in place. |
-| `inboxFetch` | `{after_welcome, after_message, limit}` → `{welcomes, messages, more}` | With `MIMI_LANE_DELIVERY=inbox` (the default; a hub delivering through the event stream answers this and `inboxAck` with 409 `delivery-mode`). Reads the user's queued Welcomes and messages after the cursors, oldest first (at most 256 of each), without removing them. Each item is `{seq, bytes, received_at}`; a Welcome's also has `room`, the room it joins, when the hub queued it for one (a room it hosts, or the room a hub's notify named). A message's also has `accepted_timestamp`, when the room's hub accepted it, in milliseconds from the UNIX epoch (the FanoutMessage `timestamp`), and, for an application message from a hub that franks, `frank`, the encoded `Frank` (protocol-07 §5.4), base64, as that hub sent it. Each is left out when there is none; a message queued before the hub kept them has neither. The hub never reads a `frank`: the client verifies it. |
-| `inboxAck` | `{welcomes_up_to, messages_up_to}` → `{welcomes, messages}` | Removes the user's items up to the cursors. |
+| `inboxFetch` | `{after_welcome, after_message, after_missed?, after_missed_elsewhere?, limit}` → `{welcomes, messages, missed, missed_elsewhere, more}` | With `MIMI_LANE_DELIVERY=inbox` (the default; a hub delivering through the event stream answers this and `inboxAck` with 409 `delivery-mode`). Reads the user's queued Welcomes and messages after the cursors, oldest first (at most 256 of each), without removing them. Each item is `{seq, bytes, received_at}`; a Welcome's also has `room`, the room it joins, when the hub queued it for one (a room it hosts, or the room a hub's notify named). A message's also has `accepted_timestamp`, when the room's hub accepted it, in milliseconds from the UNIX epoch (the FanoutMessage `timestamp`), and, for an application message from a hub that franks, `frank`, the encoded `Frank` (protocol-07 §5.4), base64, as that hub sent it. Each is left out when there is none; a message queued before the hub kept them has neither. The hub never reads a `frank`: the client verifies it. `missed` lists what the user was not handed, each `{seq, room, missed, received_at}`; `missed_elsewhere` what another provider's users were not, each `{seq, room, provider, missed, received_at}` ("What a user was not handed", below). |
+| `inboxAck` | `{welcomes_up_to, messages_up_to, missed_up_to?, missed_elsewhere_up_to?}` → `{welcomes, messages, missed, missed_elsewhere}` | Removes the user's items, and marks, up to the cursors, each list by its own. |
 | `createRoom` | `{}` → 201 `{room, creator_role, components}` | A room hosted here under a fresh URI, with the user as its only participant, in the creator role, room policy and external-Commit setting of the deployment's profile (`MIMI_LANE_ROOM_POLICY`); the client names none of them. The answer gives the role the user holds and the room's components (`[{id, data}]`, `data` base64: its `roles_list`, `base_room_policy` and operational policy, and on a hub with franking keys its `franking_agent` (the agent `frankingAgent` answers), `safe_aad` listing `frank_aad` and both franking components in `app_components`, so the room is franked from its first message): the client's group starts with them and a participant list naming the user in `creator_role`. Once the creator's group is tracked, its own components are the room's state; a first Commit whose GroupInfo would seed the tree with other components is refused (`notAllowed`), so a room keeps the profile it was created with. |
 | `submitMessage` | `{room, message}` → `{accepted_timestamp, frank?}` | An application message into the room, from the user. `accepted_timestamp` is the room's hub's acceptance time in milliseconds from the UNIX epoch (protocol-07 §5.4), the time the copy each other provider gets carries; the hub sends no copy back to its sender, so a client keeps its own message from this answer. In a room hosted here: 403 `not-permitted` unless the user is an active participant whose role may send; 400 `not-an-application-message` unless `message` is a PrivateMessage carrying application content (RFC 9420 §6; a Commit or a proposal goes to `update`); in a room whose tree the hub keeps, 400 `group-mismatch` unless the message's MLS framing names the room's group at an epoch the room has reached (no message is decrypted; an earlier epoch is taken); in a room whose GroupContext names this hub's franking agent (`frankingAgent`), 400 `franking-tag-missing` unless the message's Safe AAD carries a franking tag, and the answer carries the hub's `frank`, base64, the one every copy of the message carries; fanned out as from a peer. In a room on another hub: sent to that hub's `submitMessage` as this provider, naming the user as the sender (protocol-07 §3.4), and answered as it answers (its `accepted_timestamp`, and its `Frank`, base64, as it sent it, when it franks; 403 for its refusal, 502 `upstream-failed` when it cannot be reached or this hub has no outbound client). |
 | `update` | `{room, update}` → `{answer, ...}` | `update` is the UpdateRequest as the wire carries it (a Commit bundle, a leave's proposals, or one Update of the user's own leaf). The same checks as the provider path's `update`, with the user as the requester: a leave removes only the user, an external Commit joins only the user, a GroupInfo seeding the room's tree is signed by the user. The answer is the wire's: `success` (with the room's `epoch`), `wrongEpoch` (with `current_epoch`), `notAllowed` or `invalidProposal` (with a `description`). For a room on another hub the update is sent to that hub's `update` as this provider, and its answer passed on (`success` with no `epoch`; 502 when it cannot be reached). |
+| `roomEpoch` | `{room}` → `{epoch}` | The epoch the next Commit of a room hosted here must be sent in, for a user in the room: what a client whose `update` was not answered asks before it does anything else. `null` before the hub took a Commit for the room, and proves nothing. An epoch past the one the Commit was sent in means that some Commit ended that epoch and that the user has it waiting, or a mark that they missed it; whose it was shows in the Commit. 403 `not-permitted` for a user not in the room and for a room that does not exist, the same answer; 404 `room-not-hosted` for a room on another hub, whose epoch this hub does not know; any other 404 is a hub from before the route. |
 | `keyMaterial` | `{request}` → `{response}` | `request` is the client's `KeyMaterialRequest` (protocol-07 §5.2) naming the room, signed with the user's MLS key; its `requestingUser` and its credential must be the user and its signature must verify (403 otherwise). The MLS signature shows the request was made with the key it names; that the request is the user's is what the lane signature on it says, as on every lane request. For a room hosted here it is answered as the provider path answers it (a user of another provider's through that provider); for a room on another hub it is sent there, the room's hub (§5.2: "MUST be sent via the hub provider of whatever room"). `response` is the `KeyMaterialResponse`. At most 30 a minute per user, and 5 an hour per user for one target user (429 `client-rate-limited`). |
 | `consent` | `{requester \| provider, room?, decision}` → `{notified, reason?}` | The user's consent (protocol-07 §8) to a requesting user fetching their KeyPackages: `decision` is `grant` or `revoke`, for any room or for `room`. It is recorded at this hub, where it gates the user's KeyPackages, replacing a pending request of the same scope; a revoke with no request is a preemptive one. A grant to a user of another provider is sent to that provider as `updateConsent`, a revoke only when the policy says so (`consent_denial_notifies` for a no to a pending request, `consent_revoke_notifies` for any other); `notified` is whether that provider took it, `reason` why not (below), and the decision stands either way. `provider` (a domain) decides for every user of that provider, for any room, only when the policy's `consent_provider_grants` is on (403 otherwise); a user's own decision is read before it. |
 | `requestConsent` | `{target, room?, cancel?}` → `{delivered, reason?}` | Asks `target` for consent to fetch their KeyPackages, or cancels that request. For a user of another provider it is sent there as `requestConsent`; for a user of this provider it is recorded here. `delivered` is whether it was taken, `reason` why not: `queued` (it waits for a later attempt, and an event says how it ends), `no-provider` (no MIMI provider answers at that address) or `refused`. |
@@ -482,7 +484,7 @@ A refused request is a 401 `client-not-authenticated`; past 600 requests a minut
 A hub delivers in one of two modes: `inbox` (per-user, legacy), the default, a queue per user read with `inboxFetch`
 and `inboxAck`; or `events` (provider stream). A hub with `MIMI_LANE_DELIVERY=events` keeps one stream of everything it holds for the provider's users, in place of a
 queue per user, and the provider's own server reads it, much as a mail server hands mail to a delivery agent. Each event
-has a `seq`, one more than the event before it, across every user and room: Welcomes, room messages and consent
+has a `seq`, higher than that of every event before it, across every user and room: Welcomes, room messages and consent
 changes come in the order the hub took them, one ordering for the whole provider, stricter than ordering per room. The
 server reads the stream one of two ways, the same events in the same order with the same cursor either way:
 
@@ -500,19 +502,59 @@ payload past the first event; `more` says further events were waiting):
 | Field | What it is |
 |---|---|
 | `seq` | Its place in the stream. |
-| `kind` | `welcome`, `message` (an MLSMessage for the room: a Commit, a proposal or an application message, as the hub took it) or `consent`. |
+| `kind` | `welcome`, `message` (an MLSMessage for the room: a Commit, a proposal or an application message, as the hub took it), `consent`, `missed` or `missed_elsewhere`. A server keeps or skips a kind it does not know, and goes on. |
 | `user` | The user it is for, as a URI on this provider's domain. |
 | `room` | The room: for a message, always; for a Welcome, when the hub knew which room it joins; for a consent change, when it is for one room. |
 | `bytes` | The MLS object, base64, for `welcome` and `message`. The hub never reads it. |
 | `consent` | For `consent`: `{requester, target, room?, state}`, `state` being `requested` (for the target to decide), `granted` or `revoked` (for the requester), or `withdrawn` (a pending request its requester took back, for the target). `delivered` and `undelivered` tell a user how their own message to another provider ended when the call that made it could not: `message` is `request`, `cancel`, `grant` or `revoke`, and `reason`, for `undelivered`, is `no-provider`, `refused` or `no-answer` (not taken in `consent_request_days`). Neither changes a consent record. |
+| `missed` | For `missed`, what the user was not handed ("What a user was not handed", below). |
+| `missed_elsewhere` | For `missed_elsewhere`, `{provider, missed}`: what that provider's users were not handed (below). |
 | `received_at` | When the hub took it, in Unix seconds. |
 | `accepted_timestamp` | For `message`, when the room's hub accepted it, in milliseconds from the UNIX epoch (the FanoutMessage `timestamp`). Left out for a message queued before the hub kept it. |
 | `frank` | For an application message from a hub that franks, the encoded `Frank` (protocol-07 §5.4), base64, as that hub sent it; left out when none came. The hub never reads it: the client verifies it. |
 
 Delivery is at least once: a batch is posted again if its acknowledgement is lost. The server keeps the highest `seq`
 it has handled and skips any event at or below it. Events stay until they are acknowledged. A user's backlog is bounded
-as a user's queue is (32 Welcomes, 256 messages, 256 consent changes); past it, a new item for that user is refused and
-takes no `seq`, so the stream has no gaps.
+as a user's queue is: 32 Welcomes, 256 application messages and 256 consent changes, and beside them, for each room, 1,024
+Commits and proposals of at most 16 MiB together. Past it, a new item for that user is refused and takes no `seq`; for a
+Welcome or a message, the user is told so (below). A number may be missing from the stream, where a `missed` or
+`missed_elsewhere` event moved to its end; the numbers only rise.
+
+**What a user was not handed.** A room goes on when one member's queue is full, so what that queue refused is said to
+the member instead of being left out in silence: a Commit missed means that a client still in its epoch cannot go on in
+the room with what this hub holds for it. In the stream this is an event of kind `missed`; on a hub that delivers per
+user it is an item of `inboxFetch`'s `missed`. Both are written in the same write as what the room took, after every copy
+the others get. Its `missed` object:
+
+| Field | What it is |
+|---|---|
+| `commits` | When a Commit was missed: `{first_epoch, last_epoch, last_digest}`, the lowest and the highest epoch a missed Commit was sent in, and the SHA-256 of the MLSMessage that ends `last_epoch`, base64. Commits between the two may have been handed out. |
+| `welcome` | `true` when a Welcome into the room was missed. |
+
+With neither, only messages or proposals were missed.
+
+**What another provider's users were not handed** is another thing, of another kind. When a provider refuses a Commit, a
+Welcome or a proposal for good, or this hub's operator drops the queue it waits in, its users miss it, and every
+participant of the room here is told, since the hub does not know who of them runs the room: an event of kind
+`missed_elsewhere`, or an item of `inboxFetch`'s `missed_elsewhere`, with the `provider` and the same `missed` object. It
+is no reason to stop in the room: the user it is said to has every Commit, and goes on.
+
+At most two marks of each kind wait per user and room, and for `missed_elsewhere` per provider:
+the first stays where it is, and the second takes in all that is missed while both wait and moves to the end each time, so
+acknowledging a page never takes away a miss that came after it.
+
+These calls and this object are this hub's own: no MIMI draft describes how a provider's client or server reads what is
+held for it, nor what a hub does with a message a user has no room for (DIVERGENCES, DIV-5).
+
+- A client of the inbox sends `after_missed`, `after_missed_elsewhere`, `missed_up_to` and `missed_elsewhere_up_to` only to
+  a hub whose answer had `missed`: an older hub refuses a field it does not know.
+- A client that does not know `missed` loses nothing it had. Its marks stay at two for each room and each provider that
+  refused something of it, `more` does not count them, and it is not told what it missed.
+- A Commit that adds a user of this hub whose Welcome queue is full is refused (`notAllowed`, "a user this Commit adds has
+  no room for their Welcome"), and the room does not change. In a room another hub hosts, the user gets a mark with
+  `welcome`.
+- A mimihubd from before these kinds cannot read a stream that holds a `missed` or `missed_elsewhere` event. Before going back to one, let the
+  provider's server acknowledge the stream to its end.
 
 **Pull.** Three provider-level calls on the lane, each signed with a lane key as the provider's server signing for
 itself: tag `mimi-client-lane-provider`, covering `@method`, `@target-uri` and `content-digest` (no user or device
@@ -594,7 +636,7 @@ not MIMI routes; a peer changes a room's roster or policy through `update`.
 | POST | `/mimi/v1/addParticipant?room=&member=` | Register a room participant. |
 | POST | `/mimi/v1/untrackRoom?room=` | Drop the room's ratchet tree; its next bundle with a Full GroupInfo and a full tree seeds it again. |
 | GET | `/mimi/v1/outbox` | Each queue of fan-out waiting for another provider: room, domain, depth, oldest row, and its head's attempts and last outcome. A queue the outbound client refuses (for example a peer resolving into a refused range) never moves on its own; its last outcome says why. |
-| POST | `/mimi/v1/dropOutbox?room=&domain=` | Drop that queue, every row of it; answers how many. |
+| POST | `/mimi/v1/dropOutbox?room=&domain=` | Drop that queue, every row of it; answers how many. The room's participants here are told which Commits and Welcomes that provider's users miss by it (`missed_elsewhere`). |
 | GET | `/mimi/v1/consentOutbox` | Each queue of consent messages (`updateConsent`, `requestConsent`) waiting for another provider, one per domain: depth, oldest row, and its head's endpoint, attempts and last outcome. They are kept apart from the fan-out outbox, so a release that does not know them never posts them. |
 | POST | `/mimi/v1/dropConsentOutbox?domain=` | Drop that domain's consent queue, every row of it; answers how many. |
 | POST | `/mimi/v1/operator/keyMaterial?user=` | Publish a KeyPackage for a user of this provider (a bare name or a URI on its domain), through the suite gate. |

@@ -389,3 +389,42 @@ fn notify_is_delivered_on_201_and_a_consent_route_on_any_2xx() {
         assert!(!delivered(endpoint, 302) && !delivered(endpoint, 503));
     }
 }
+
+/// A Commit a provider refuses for good, or lists no endpoint for, leaves the outbox and is said to the room's
+/// participants here. Revert check: only take the row out (PLANT-OUTBOX-DROPS-SILENTLY).
+#[tokio::test]
+async fn a_commit_dropped_for_good_is_said_to_the_room() {
+    const BOB: &str = "mimi://hub.example/u/bob";
+    let pki = Pki::new();
+    let (addr, _) = peer(&pki, vec![("422 Unprocessable Content", "")]).await;
+    let alice = crate::mls_fixtures::Member::new("mimi://hub.example/u/alice");
+    let mut group = alice.create_group(ROOM.as_bytes());
+    let carols = crate::mls_fixtures::Member::new("mimi://c.example/u/carol").key_package();
+    let (commit, _, _) = group
+        .add_members(&alice.provider, &alice.signer, &[carols])
+        .unwrap();
+    let commit = openmls::prelude::tls_codec::Serialize::tls_serialize_detached(&commit).unwrap();
+    let body = mimi_core::protocol_wire::FanoutMessage::commit(1, &commit)
+        .encode()
+        .unwrap();
+    for ending in [
+        Attempt::Refused(422),
+        Attempt::NoEndpoint("notify".to_owned()),
+    ] {
+        let provider = hub();
+        {
+            let hub = provider.lock().unwrap();
+            hub.add_participant(ROOM, BOB, 1).unwrap();
+            hub.store.enqueue_fanout(ROOM, PEER, &body, 0).unwrap();
+        }
+        let worker = worker(provider.clone(), &pki, addr, loopback_allowed());
+        worker.settle(&head(&provider).unwrap(), &ending, 5_000);
+        assert!(head(&provider).is_none(), "{ending:?}: the row is gone");
+        let hub = provider.lock().unwrap();
+        let (marks, _) = hub.lane_missed_elsewhere(BOB, 0, 10).unwrap();
+        assert_eq!(marks.len(), 1, "{ending:?}: PLANT-OUTBOX-DROPS-SILENTLY");
+        assert_eq!(marks[0].missed.provider, PEER);
+        assert!(marks[0].missed.missed.commits.is_some());
+        assert_eq!(marks[0].received_at, 5);
+    }
+}

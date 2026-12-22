@@ -199,7 +199,7 @@ async fn a_user_of_another_hub_is_welcomed_and_reads_the_room_through_their_lane
     let (_, page) = call(&b.router, signed(&b.key, "inboxFetch", BOB, "{}")).await;
     assert_eq!(
         page,
-        serde_json::json!({"welcomes": [], "messages": [], "more": false})
+        serde_json::json!({"welcomes": [], "messages": [], "missed": [], "missed_elsewhere": [], "more": false})
     );
     // Alice's inbox at A holds the Commit, as every local member's does, and not her own message.
     let (_, page) = call(&a.router, signed(&a.key, "inboxFetch", ALICE, "{}")).await;

@@ -267,12 +267,14 @@ fn an_inbox_page_is_bounded_in_bytes() {
     let [(_, hub), _] = hubs();
     let largest = vec![1u8; MAX_HANDSHAKE_BYTES];
     assert!(queue(&hub, ROOM, Carried::Handshake, &[&largest[..]; 6]));
-    let first = hub.lane_inbox(BOB, 0, 0, 100).unwrap();
+    let first = hub.lane_inbox(BOB, 0, 0, None, 100).unwrap();
     assert_eq!(
         (first.messages.len(), first.more),
         (4, true),
         "PLANT-INBOX-PAGE-BY-ITEMS"
     );
-    let second = hub.lane_inbox(BOB, 0, first.messages[3].id, 100).unwrap();
+    let second = hub
+        .lane_inbox(BOB, 0, first.messages[3].id, None, 100)
+        .unwrap();
     assert_eq!((second.messages.len(), second.more), (2, false));
 }

@@ -427,7 +427,7 @@ async fn the_inbox_is_read_then_acknowledged() {
         .provider
         .lock()
         .expect("lock")
-        .lane_inbox(ALICE, 0, 0, 10)
+        .lane_inbox(ALICE, 0, 0, None, 10)
         .expect("alice");
     assert_eq!(
         alices.messages.len(),

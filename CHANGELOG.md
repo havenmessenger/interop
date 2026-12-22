@@ -6,6 +6,34 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+- mimihubd: what a room takes and what is handed out of it are one write. A hub stopped, or a store that fails, between
+  the two could leave a room at an epoch its members never got the Commit for; now the sender hears that nothing was taken
+  and the same request is taken again. The same holds for held proposals, application messages, and what another hub sends
+  for its room.
+- mimihubd: a Commit, a Welcome or a proposal may be up to 1 MiB in every local queue, and a larger one is refused when it
+  is sent. A queue held each to 64 KiB before, and a member was left out of a larger Commit the room had taken. Commits
+  and proposals no longer count against a user's 256 waiting messages: they have a bound per user and room, 1,024 and
+  16 MiB. An `inboxFetch` answer stops at 4 MiB of each list past its first item.
+- mimihubd: a user is told what they were not handed. When their queue refuses a room's message, Commit or proposal, or
+  another hub's Welcome, a mark in the event stream (kind `missed`) or in `inboxFetch`'s new `missed` says which epochs'
+  Commits they missed. When another provider refuses a Commit, Welcome or proposal for good, or the operator drops the
+  queue it waits in (`dropOutbox`), the room's participants here are told, with that provider's name, in a kind and a
+  list of its own (`missed_elsewhere`): they miss nothing and go on.
+  `inboxFetch` takes `after_missed` and `after_missed_elsewhere`, and `inboxAck` takes `missed_up_to` and
+  `missed_elsewhere_up_to`; all are optional. The stream's `seq` still only rises, and a number may now be missing.
+- mimihubd: `Provider::sweep_expired` leaves the delivery queues alone, however old what waits in them is, and
+  `SqliteStore::sweep_expired` is gone. It took Welcomes and messages out after a day and told no one.
+- mimihubd: a Commit that adds a user of this hub whose Welcome queue is full is refused (`notAllowed`) instead of leaving
+  a member in the room who can never read it.
+- mimihubd: the lane gains `roomEpoch`: a user in a room hosted here asks which epoch its next Commit must be sent in,
+  which tells a client whose `update` was not answered whether the room moved on. Anyone else is answered as for a room
+  that does not exist.
+- mimihubd: **before a downgrade**, let the provider's server acknowledge the stream to its end: a mimihubd without
+  this change cannot read an event of kind `missed` or `missed_elsewhere`.
+- mimihubd-api: `RoomEpochRequest` and `RoomEpochAnswer`.
+- mimihubd-api: `EventKind::Missed` and `EventKind::MissedElsewhere`, `Missed`, `MissedCommits` and `MissedElsewhere`,
+  `Event::missed` and `Event::missed_elsewhere` (an API change for code that builds an `Event` field by field or matches
+  every kind).
 - mimihubd: a consent message for another provider always ends, and its user hears how. A `requestConsent` or
   `updateConsent` is queued before it is first sent, so a caller that disconnects or a hub that restarts does not lose it,
   and a cancel cannot overtake the request it takes back. A request to an address with no provider behind it (its

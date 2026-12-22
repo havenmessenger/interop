@@ -9,7 +9,8 @@
 //!   Welcome (protocol-07 Figures 3 and 5). Its `externalProposals` is empty.
 //! - **A Welcome** in the Commit's bundle, with the bundle's `RatchetTreeOption`: to the provider recorded for each
 //!   `KeyPackageRef` in its secrets when the hub served that KeyPackage, and, for a ref with no record, to the providers
-//!   of the users the Commit adds. A local new member gets it in its own queue. The submitter's provider is not skipped.
+//!   of the users the Commit adds. A local new member gets it in its own queue, and one whose queue has no room for it
+//!   refuses the Commit. The submitter's provider is not skipped.
 //! - **Held leave proposals**, when they are held: the first proposal with the others as `moreProposals`, exactly as
 //!   the bundle carried them.
 //! - **An application message**, to every other participant's provider, with the frank the hub made for it in a room
@@ -26,11 +27,12 @@ use std::sync::Arc;
 use mimi_core::protocol_wire::FanoutMessage;
 use tokio::sync::Notify;
 
+use crate::missed::missed_of;
 use crate::store::{Carried, HubAcceptance, ParticipantRow, QueueRefused};
 use crate::Provider;
 
 /// What one fan-out queued: the providers it went to, the local members it was queued for, the local members whose
-/// queue refused it (full, or the item out of bounds), who were skipped so the others still got it, and the hub time,
+/// queue refused it (full, or the item out of bounds), who were marked so the others still got it, and the hub time,
 /// in milliseconds from the UNIX epoch, its `FanoutMessage` to the providers carries, and, for an application message in
 /// a room that franks, the frank every copy carries.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -54,9 +56,10 @@ pub(crate) fn welcome_is_read(bare_welcome: &[u8], ratchet_tree_option: &[u8]) -
 impl Provider {
     /// Queue `messages` of `room`, in order, for each of `members`, each member's set all or none, with what the room's
     /// hub said when it accepted them (`acceptance`). A member whose queue refuses it (full, or out of bounds:
-    /// [`QueueRefused`]) is skipped and logged, and the others are still queued: one full queue never stops delivery to
-    /// the rest. Any other store error fails the fan-out. Returns how many members got the messages, and the members
-    /// skipped.
+    /// [`QueueRefused`]) is skipped, and the others are still queued: one full queue never stops delivery to the rest.
+    /// After every copy is queued, each member skipped is told what they miss (`missed.rs`), so a user with several
+    /// readers has the copy one of them can go on from before the mark. Any other store error fails the fan-out. Returns
+    /// how many members got the messages, and the members skipped.
     pub(crate) fn queue_for_members<'a>(
         &self,
         members: impl IntoIterator<Item = &'a String>,
@@ -83,6 +86,12 @@ impl Provider {
                 Err(error) => return Err(error),
             }
         }
+        if !skipped.is_empty() {
+            let missed = missed_of(messages);
+            for member in &skipped {
+                self.note_missed(member, room, missed.clone(), now_unix)?;
+            }
+        }
         Ok((queued, skipped))
     }
 
@@ -93,7 +102,7 @@ impl Provider {
     }
 
     /// The other providers with a participant among `rows`, and this provider's own participants.
-    fn split_rows<'a>(
+    pub(crate) fn split_rows<'a>(
         &self,
         rows: impl IntoIterator<Item = &'a ParticipantRow>,
     ) -> (BTreeSet<String>, BTreeSet<String>) {
@@ -206,21 +215,16 @@ impl Provider {
                 if !self.deliver_welcome_consented(&user, kpref, room_uri)? {
                     continue;
                 }
-                // A local member whose Welcome queue refuses it is skipped; the others still get theirs.
-                match self.relay_welcome(
+                // A user whose Welcome queue refuses it could never read the room, and only this Commit can still be
+                // refused: the error ends the write, and the Commit with it (`in_one_write`).
+                self.relay_welcome(
                     &user,
                     Some(room_uri),
                     &welcome,
                     Some(ratchet_tree_option),
                     now_unix,
-                ) {
-                    Ok(()) => report.local += 1,
-                    Err(error) if error.downcast_ref::<QueueRefused>().is_some() => {
-                        eprintln!("[mimihubd] fan-out: skipped a local member, its queue refused the Welcome: {error}");
-                        report.skipped.push(user.clone());
-                    }
-                    Err(error) => return Err(error),
-                }
+                )?;
+                report.local += 1;
             } else if let Some(provider) = self.store.provider_for_kpref(kpref)? {
                 providers.insert(provider.to_ascii_lowercase());
             } else {

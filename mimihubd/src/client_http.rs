@@ -64,6 +64,8 @@ impl UserCap {
 
 #[path = "client_http_consent.rs"]
 mod consent;
+#[path = "client_http_epoch.rs"]
+mod epoch;
 #[path = "client_http_events.rs"]
 mod events;
 
@@ -99,6 +101,7 @@ pub fn build_client_router(
         .route("/mimi/client/v1/createRoom", post(create_room))
         .route("/mimi/client/v1/submitMessage", post(submit_message))
         .route("/mimi/client/v1/update", post(update))
+        .route("/mimi/client/v1/roomEpoch", post(epoch::room_epoch))
         .route("/mimi/client/v1/keyMaterial", post(key_material))
         .route("/mimi/client/v1/consent", post(consent::consent))
         .route(
@@ -359,6 +362,10 @@ struct FetchRequest {
     after_welcome: i64,
     #[serde(default)]
     after_message: i64,
+    #[serde(default)]
+    after_missed: Option<i64>,
+    #[serde(default)]
+    after_missed_elsewhere: Option<i64>,
     #[serde(default = "default_limit")]
     limit: usize,
 }
@@ -389,10 +396,34 @@ struct Item {
     frank: Option<String>,
 }
 
+/// What the user was not handed of `room`.
+#[derive(Serialize)]
+struct MissedItem {
+    seq: i64,
+    room: String,
+    missed: mimihubd_api::wire::Missed,
+    received_at: i64,
+}
+
+/// What the users of `provider` were not handed of `room`.
+#[derive(Serialize)]
+struct MissedElsewhereItem {
+    seq: i64,
+    room: String,
+    provider: String,
+    missed: mimihubd_api::wire::Missed,
+    received_at: i64,
+}
+
 #[derive(Serialize)]
 struct FetchAnswer {
     welcomes: Vec<Item>,
     messages: Vec<Item>,
+    /// Always there, empty when nothing was missed: a client that sees it may name its place in the marks, which an older
+    /// hub refuses.
+    missed: Vec<MissedItem>,
+    /// Always there too, and never a reason to stop in a room: the user has what these users miss.
+    missed_elsewhere: Vec<MissedElsewhereItem>,
     more: bool,
 }
 
@@ -409,13 +440,23 @@ async fn inbox_fetch(
     if crate::http::lock(&state.provider).delivers_events() {
         return crate::problem::DELIVERY_MODE.response();
     }
-    let page = match crate::http::lock(&state.provider).lane_inbox(
-        &user.user,
-        request.after_welcome,
-        request.after_message,
-        request.limit,
-    ) {
-        Ok(page) => page,
+    let read = {
+        let hub = crate::http::lock(&state.provider);
+        hub.lane_inbox(
+            &user.user,
+            request.after_welcome,
+            request.after_message,
+            request.after_missed,
+            request.limit,
+        )
+        .and_then(|page| {
+            let after = request.after_missed_elsewhere.unwrap_or(0);
+            let elsewhere = hub.lane_missed_elsewhere(&user.user, after, request.limit)?;
+            Ok((page, elsewhere))
+        })
+    };
+    let (page, (elsewhere, more_elsewhere)) = match read {
+        Ok(read) => read,
         Err(error) => return internal("inboxFetch", error),
     };
     let items = |queued: Vec<crate::store::QueuedItem>| {
@@ -447,7 +488,28 @@ async fn inbox_fetch(
             })
             .collect(),
         messages: items(page.messages),
-        more: page.more,
+        missed: page
+            .missed
+            .into_iter()
+            .map(|mark| MissedItem {
+                seq: mark.id,
+                room: mark.room,
+                missed: mark.missed,
+                received_at: mark.received_at,
+            })
+            .collect(),
+        missed_elsewhere: elsewhere
+            .into_iter()
+            .map(|mark| MissedElsewhereItem {
+                seq: mark.id,
+                room: mark.room,
+                provider: mark.missed.provider,
+                missed: mark.missed.missed,
+                received_at: mark.received_at,
+            })
+            .collect(),
+        // As with `missed`: only a client that names its place in this list is told that more of it waits.
+        more: page.more || (more_elsewhere && request.after_missed_elsewhere.is_some()),
     })
     .into_response()
 }
@@ -459,12 +521,18 @@ struct AckRequest {
     welcomes_up_to: i64,
     #[serde(default)]
     messages_up_to: i64,
+    #[serde(default)]
+    missed_up_to: i64,
+    #[serde(default)]
+    missed_elsewhere_up_to: i64,
 }
 
 #[derive(Serialize)]
 struct AckAnswer {
     welcomes: usize,
     messages: usize,
+    missed: usize,
+    missed_elsewhere: usize,
 }
 
 /// Remove the user's queued items up to the cursors.
@@ -479,12 +547,28 @@ async fn inbox_ack(
     if crate::http::lock(&state.provider).delivers_events() {
         return crate::problem::DELIVERY_MODE.response();
     }
-    match crate::http::lock(&state.provider).lane_ack(
-        &user.user,
-        request.welcomes_up_to,
-        request.messages_up_to,
-    ) {
-        Ok((welcomes, messages)) => Json(AckAnswer { welcomes, messages }).into_response(),
+    let removed = {
+        let hub = crate::http::lock(&state.provider);
+        hub.lane_ack(
+            &user.user,
+            request.welcomes_up_to,
+            request.messages_up_to,
+            request.missed_up_to,
+        )
+        .and_then(|removed| {
+            let up_to = request.missed_elsewhere_up_to;
+            let elsewhere = hub.lane_ack_missed_elsewhere(&user.user, up_to)?;
+            Ok((removed, elsewhere))
+        })
+    };
+    match removed {
+        Ok(((welcomes, messages, missed), missed_elsewhere)) => Json(AckAnswer {
+            welcomes,
+            messages,
+            missed,
+            missed_elsewhere,
+        })
+        .into_response(),
         Err(error) => internal("inboxAck", error),
     }
 }

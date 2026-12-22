@@ -88,15 +88,14 @@ struct DropOutboxQuery {
     domain: String,
 }
 
-/// Drop the queue for one room and domain; answers how many rows it held.
+/// Drop the queue for one room and domain, and tell the room's participants here what that provider's users miss; answers
+/// how many rows it held.
 async fn drop_outbox(
     State(provider): State<SharedProvider>,
     Query(query): Query<DropOutboxQuery>,
 ) -> Response {
-    match lock(&provider)
-        .store
-        .drop_outbox_queue(&query.room, &query.domain)
-    {
+    let now_unix = crate::http::now_unix();
+    match lock(&provider).drop_outbox(&query.room, &query.domain, now_unix) {
         Ok(dropped) => {
             eprintln!(
                 "[mimihubd] outbox: the operator dropped {dropped} row(s) for {} to {}",

@@ -9,6 +9,9 @@
 //!   and logged.
 //! - A `4xx` other than `408` and `429`: refused for good, removed and logged, so one message a peer will not take does
 //!   not hold back every later one of the room.
+//!
+//!   A fan-out removed in either way is a message that provider's users never get: unless it is an application message,
+//!   the room's participants here are told in the same write (`missed.rs`).
 //! - Anything else (another status, a network or TLS error, a directory that cannot be fetched or read, a request the
 //!   outbound gate refuses): a failed attempt. The head waits `min(1 s * 2^attempts, 5 min)`, or longer when the peer's
 //!   `Retry-After` asks for it (honoured up to a day), and is tried again with the same bytes.
@@ -260,7 +263,7 @@ impl OutboxWorker {
                     what(row),
                     row.room_uri
                 );
-                remove(&provider.store, row)
+                provider.drop_refused_fanout(row, now_ms / 1000)
             }
             Attempt::NoEndpoint(endpoint) => {
                 eprintln!(
@@ -269,7 +272,7 @@ impl OutboxWorker {
                     what(row),
                     row.room_uri
                 );
-                remove(&provider.store, row)
+                provider.drop_refused_fanout(row, now_ms / 1000)
             }
             // Only a consent message's attempt comes to this; a fan-out's failure is `Failed`.
             Attempt::NoProvider(_) => Ok(()),

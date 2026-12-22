@@ -4,7 +4,9 @@
 
 use mimi_core::uri::{MimiKind, MimiUri};
 
-use crate::store::{QueueKind, QueuedItem};
+use mimihubd_api::wire::MissedElsewhere;
+
+use crate::store::{MissedRow, QueueKind, QueuedItem};
 use crate::Provider;
 
 /// The most items one inbox read returns from each queue.
@@ -37,6 +39,8 @@ pub enum PublishRefusal {
 pub struct InboxPage {
     pub welcomes: Vec<QueuedItem>,
     pub messages: Vec<QueuedItem>,
+    /// What the user was not handed.
+    pub missed: Vec<MissedRow>,
     pub more: bool,
 }
 
@@ -123,12 +127,15 @@ impl Provider {
         Ok([mimi_core::uri::canonical(user), name])
     }
 
-    /// Read `user`'s queues after the cursors, leaving the items in place.
+    /// Read `user`'s queues after the cursors, leaving the items in place. `after_missed` is the reader's place in the
+    /// marks; a reader that names none gets the first ones, and `more` says nothing of the others, so that one which does
+    /// not know marks, and never acknowledges any, is not told for ever that more wait.
     pub fn lane_inbox(
         &self,
         user: &str,
         after_welcome: i64,
         after_message: i64,
+        after_missed: Option<i64>,
         limit: usize,
     ) -> anyhow::Result<InboxPage> {
         let names = self.queue_names(user)?;
@@ -140,21 +147,26 @@ impl Provider {
         };
         let (welcomes, more_welcomes) = page(QueueKind::Welcomes, after_welcome)?;
         let (messages, more_messages) = page(QueueKind::Messages, after_message)?;
-        let more = more_welcomes || more_messages;
+        let (missed, more_missed) =
+            self.store
+                .missed_page(names[0], after_missed.unwrap_or(0), limit)?;
+        let more = more_welcomes || more_messages || (more_missed && after_missed.is_some());
         Ok(InboxPage {
             welcomes,
             messages,
+            missed,
             more,
         })
     }
 
-    /// Remove `user`'s queued items up to the cursors; returns how many went from each queue.
+    /// Remove `user`'s queued items and marks up to the cursors; returns how many went of each.
     pub fn lane_ack(
         &self,
         user: &str,
         welcomes_up_to: i64,
         messages_up_to: i64,
-    ) -> anyhow::Result<(usize, usize)> {
+        missed_up_to: i64,
+    ) -> anyhow::Result<(usize, usize, usize)> {
         let names = self.queue_names(user)?;
         let names = [names[0].as_str(), names[1].as_str()];
         Ok((
@@ -162,6 +174,26 @@ impl Provider {
                 .ack_queue(QueueKind::Welcomes, &names, welcomes_up_to)?,
             self.store
                 .ack_queue(QueueKind::Messages, &names, messages_up_to)?,
+            self.store.ack_missed(names[0], missed_up_to)?,
         ))
+    }
+
+    /// What users of other providers were not handed of `user`'s rooms, past `after`, and whether more wait. A list beside
+    /// the inbox's own, since nothing in it is missing for `user`.
+    pub fn lane_missed_elsewhere(
+        &self,
+        user: &str,
+        after: i64,
+        limit: usize,
+    ) -> anyhow::Result<(Vec<MissedRow<MissedElsewhere>>, bool)> {
+        let names = self.queue_names(user)?;
+        self.store
+            .missed_elsewhere_page(&names[0], after, limit.clamp(1, MAX_INBOX_PAGE))
+    }
+
+    /// Remove `user`'s marks of other providers up to `up_to`; returns how many went.
+    pub fn lane_ack_missed_elsewhere(&self, user: &str, up_to: i64) -> anyhow::Result<usize> {
+        let names = self.queue_names(user)?;
+        self.store.ack_missed_elsewhere(&names[0], up_to)
     }
 }

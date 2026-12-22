@@ -83,7 +83,8 @@ fn the_operator_sees_and_drops_a_queue() {
         queues[0].head_last_outcome.as_deref(),
         Some("connecting: refused")
     );
-    assert_eq!(store.drop_outbox_queue(ROOM, "a.example").unwrap(), 2);
+    let dropped = store.drop_outbox_queue(ROOM, "a.example", |_| ());
+    assert_eq!(dropped.unwrap(), 2);
     assert_eq!(store.outbox_queues().unwrap().len(), 1);
     assert_eq!(store.next_outbox_due_ms().unwrap(), Some(30));
 }

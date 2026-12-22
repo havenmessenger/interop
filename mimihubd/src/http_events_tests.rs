@@ -166,7 +166,10 @@ async fn each_mode_refuses_the_other_modes_calls() {
     write(&inbox, &[b"m"]);
     let p = inbox.provider.lock().unwrap();
     assert_eq!(p.events_cursor().unwrap().last_seq, 0);
-    assert_eq!(p.lane_inbox(ALICE, 0, 0, 10).unwrap().messages.len(), 1);
+    assert_eq!(
+        p.lane_inbox(ALICE, 0, 0, None, 10).unwrap().messages.len(),
+        1
+    );
 }
 
 /// A request signed for a user is not one signed for the provider, and the other way round.
@@ -274,7 +277,7 @@ async fn an_inbox_hub_is_unchanged() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body,
-        serde_json::json!({"welcomes": [], "messages": [], "more": false})
+        serde_json::json!({"welcomes": [], "messages": [], "missed": [], "missed_elsewhere": [], "more": false})
     );
     write(&l, &[b"m"]);
     assert_eq!(

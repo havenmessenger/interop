@@ -374,3 +374,30 @@ fn a_followed_rooms_message_and_its_marks_are_one_write() {
     });
     assert_needs(&needed, &["notify_seen", "followed_seen", "messages"]);
 }
+
+/// A Commit a member's queue refuses and the mark that tells them are one write: when the mark cannot be written, the
+/// Commit is not taken. Revert check: log a mark the store fails and go on (PLANT-MARK-APART).
+#[test]
+fn a_commit_and_the_mark_of_who_misses_it_are_one_write() {
+    use crate::store::{Carried, HubAcceptance, QueueKind, MAX_QUEUE_HANDSHAKES};
+    let (prepared, alice, mut group) = a_tracked_room("missed");
+    let waiting = vec![&b"commit"[..]; usize::try_from(MAX_QUEUE_HANDSHAKES).unwrap()];
+    let handshake = HubAcceptance {
+        carried: Carried::Handshake,
+        ..HubAcceptance::default()
+    };
+    {
+        let hub = prepared.hub();
+        let held = hub
+            .store
+            .peek_queue(QueueKind::Messages, &[BOB], 0, 10)
+            .unwrap();
+        hub.store
+            .enqueue_accepted_messages(BOB, Some(ROOM), &waiting[held.len()..], handshake, NOW)
+            .unwrap();
+    }
+    let carols = Member::new(CAROL).key_package();
+    let next = adds(&alice, &mut group, vec![carols], &[ALICE, BOB], &[CAROL]);
+    let needed = needed_tables(&prepared, "PLANT-MARK-APART", |hub| taken(hub, &next));
+    assert_needs(&needed, &["missed", "room_epoch"]);
+}

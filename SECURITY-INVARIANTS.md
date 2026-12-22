@@ -107,8 +107,9 @@ decoder that can panic on malformed input runs behind `catch_unwind` so a bad ob
 
 ## Its store has bounds
 
-Per recipient, 32 pending Welcomes and 256 pending messages, each at most 64 KiB, for 24 hours. Per user, the newest 64
-KeyPackages, each kept 30 days. At most 1024 rooms, 256 participants a room, 65,536 consent records and 65,536 abuse
+Per recipient, 32 pending Welcomes of at most 1 MiB and 256 pending application messages of at most 64 KiB, until they
+are acknowledged. Per recipient and room, 1,024 pending Commits and proposals of at most 1 MiB each and 16 MiB together,
+and two marks that say what was refused, with two more for each other provider that refused something. Per user, the newest 64 KeyPackages, each kept 30 days. At most 1024 rooms, 256 participants a room, 65,536 consent records and 65,536 abuse
 reports. Proposals held for a member's leave: 4 KiB each, 64 KiB and one more than the room's participants a room, for 15
 minutes. A routing key is at most 256 bytes and a URI at most 512. The constants are in `mimihubd/src/store.rs` and
 `mimihubd/src/lib.rs`.

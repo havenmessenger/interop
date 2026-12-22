@@ -15,6 +15,11 @@ pub enum EventKind {
     Message,
     /// A change to a consent record that concerns the user.
     Consent,
+    /// A room's messages the user was not handed ([`Missed`]).
+    Missed,
+    /// A room's messages another provider's users were not handed ([`MissedElsewhere`]). The user it is for misses nothing.
+    #[serde(rename = "missed_elsewhere")]
+    MissedElsewhere,
     /// A kind this version of the lane does not know, from a newer hub. The rest of the event (user, room, bytes,
     /// consent) reads as for any event, so a client keeps it and hands it on whole rather than dropping it or reading
     /// it as another kind; one such event never fails the batch it comes in. A hub never writes one.
@@ -44,6 +49,71 @@ pub struct ConsentChange {
     pub reason: Option<String>,
 }
 
+/// What a user was not handed of a room, because their queue refused it. The hub says it in place of what it could not hand
+/// out, so a client that waits for a Commit learns that it will not come. With no `commits` and no `welcome`, only messages
+/// or proposals were missed.
+///
+/// A hub keeps at most two of these per user and room. While both wait, what is missed next is folded into the later one, which moves to the end of the stream (or of the inbox's list): one that was already read keeps what it said
+/// when it was read, and an acknowledgement never takes away what was not read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missed {
+    /// The Commits missed, when any was. A client still at or below [`MissedCommits::last_epoch`] cannot go on in the room
+    /// with what this hub holds for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commits: Option<MissedCommits>,
+    /// Whether a Welcome into the room was missed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub welcome: bool,
+}
+
+/// What the users of another provider were not handed of a room, because that provider refused it for good. It is said to
+/// the room's participants on this provider, who miss nothing by it: a client goes on in the room, and may tell its user.
+/// What the user misses themselves is only ever a [`Missed`] of their own.
+///
+/// A hub keeps at most two of these per user, room and provider, in the way it does for [`Missed`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissedElsewhere {
+    /// The domain of the provider that refused it.
+    pub provider: String,
+    pub missed: Missed,
+}
+
+/// The Commits of a room a user was not handed: the lowest and the highest epoch one of them was sent in, which are the
+/// epochs they end. Commits between the two may have been handed out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissedCommits {
+    pub first_epoch: u64,
+    pub last_epoch: u64,
+    /// The SHA-256 of the MLSMessage that ends `last_epoch`, base64 (standard alphabet).
+    pub last_digest: String,
+}
+
+impl Missed {
+    /// This and what was missed after it, as one.
+    #[must_use]
+    pub fn and(self, later: Self) -> Self {
+        let commits = match (self.commits, later.commits) {
+            (Some(first), Some(then)) => {
+                let last = if then.last_epoch >= first.last_epoch {
+                    &then
+                } else {
+                    &first
+                };
+                Some(MissedCommits {
+                    first_epoch: first.first_epoch.min(then.first_epoch),
+                    last_epoch: last.last_epoch,
+                    last_digest: last.last_digest.clone(),
+                })
+            }
+            (first, then) => first.or(then),
+        };
+        Self {
+            commits,
+            welcome: self.welcome || later.welcome,
+        }
+    }
+}
+
 /// Why a consent message is not with the other provider. A reader takes a value it does not know as no reason given.
 pub mod reason {
     /// It waits for a later attempt; an event of the provider stream says how it ends.
@@ -59,7 +129,9 @@ pub mod reason {
 /// One event of the provider stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
-    /// Its place in the stream: one more than the event before it, across every user and room.
+    /// Its place in the stream, higher than that of every event before it, across every user and room. A number may be
+    /// missing: an event of kind [`EventKind::Missed`] or [`EventKind::MissedElsewhere`] that takes in more moves to the
+    /// end and leaves its old one unused.
     pub seq: i64,
     pub kind: EventKind,
     /// The user it is for, as a URI on the provider's domain.
@@ -75,6 +147,12 @@ pub struct Event {
     pub ratchet_tree_option: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consent: Option<ConsentChange>,
+    /// For [`EventKind::Missed`], what the user was not handed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed: Option<Missed>,
+    /// For [`EventKind::MissedElsewhere`], what another provider's users were not handed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed_elsewhere: Option<MissedElsewhere>,
     /// When the hub took it, in Unix seconds.
     pub received_at: i64,
     /// For a room message, when the room's hub accepted it, in milliseconds from the UNIX epoch (protocol-07 §5.5, the
@@ -234,6 +312,22 @@ pub struct Component {
 pub struct SubmitMessageRequest {
     pub room: String,
     pub message: String,
+}
+
+/// `roomEpoch`: the epoch of a room this provider's hub hosts and the user takes part in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomEpochRequest {
+    pub room: String,
+}
+
+/// What `roomEpoch` answers: the epoch the room's next Commit must be sent in. `None` before the hub took a Commit for the
+/// room, or when it does not know: it proves nothing about a Commit whose answer was lost. An epoch past the one a Commit
+/// was sent in says that a Commit ended that epoch, and that every user here who takes part has it waiting, or is told
+/// they missed it ([`Missed`]); it does not say whose Commit it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomEpochAnswer {
+    pub epoch: Option<u64>,
 }
 
 /// `update`: an UpdateRequest as the wire carries it (a Commit bundle, or a leave's proposals), base64. Its answer is

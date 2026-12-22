@@ -205,14 +205,18 @@ async fn a_participant_sends_and_a_non_participant_is_refused() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let p = l.provider.lock().unwrap();
-    let bobs = p.lane_inbox(BOB, 0, 0, 10).unwrap().messages;
+    let bobs = p.lane_inbox(BOB, 0, 0, None, 10).unwrap().messages;
     let bobs: Vec<Vec<u8>> = bobs.into_iter().map(|item| item.bytes).collect();
     assert_eq!(
         bobs,
         vec![one.clone()],
         "PLANT-LANE-SUBMIT: a non-participant's message was delivered"
     );
-    assert!(p.lane_inbox(ALICE, 0, 0, 10).unwrap().messages.is_empty());
+    assert!(p
+        .lane_inbox(ALICE, 0, 0, None, 10)
+        .unwrap()
+        .messages
+        .is_empty());
 }
 
 /// An update sent on the lane goes through the same checks as on the wire and answers with the wire's answers: a Commit

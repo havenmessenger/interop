@@ -108,6 +108,8 @@ fn a_welcome_event_carries_its_tree_beside_it() {
         accepted_ms: None,
         frank: None,
         consent: None,
+        missed: None,
+        missed_elsewhere: None,
         received_at: 1,
     };
     let event = Event::from(row(Some(tree_option())));

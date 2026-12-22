@@ -40,13 +40,18 @@ mod external;
 mod follow;
 #[path = "store_outbox.rs"]
 mod outbox;
+pub(crate) use outbox::queue_of as outbox_queue_of;
 pub use outbox::{OutboxKind, OutboxQueue, OutboxRow};
 #[path = "store_consent_outbox.rs"]
 mod consent_outbox;
 pub use consent_outbox::ConsentQueue;
 #[path = "store_events.rs"]
 mod events;
+#[path = "store_missed.rs"]
+mod missed;
 pub use events::{ConsentChange, EventAck, EventCursor, EventKind, EventRow};
+pub(crate) use missed::Mark;
+pub use missed::MissedRow;
 
 pub struct SqliteStore {
     conn: Connection,
@@ -323,8 +328,8 @@ pub(crate) fn handshakes_full() -> QueueRefused {
 #[error("{0}")]
 pub struct QueueRefused(pub String);
 
-// Store-and-forward bounds (anti-DoS; ephemeral relay state). A recipient cannot queue more than
-// these, and items expire - the provider is a delivery service, not durable storage.
+// Store-and-forward bounds (anti-DoS). A recipient cannot queue more than these. What is queued does not expire: it waits
+// until its user acknowledges it, and what a full queue refuses is said to them (`missed.rs`).
 /// The largest application message: at the submit door and in a queue.
 pub const MAX_ITEM_BYTES: usize = 64 * 1024;
 /// The largest handshake message, a Commit, a Welcome or a proposal: at the update door and in every local queue. It is
@@ -583,6 +588,7 @@ impl SqliteStore {
         tx.execute_batch(follow::SCHEMA)?;
         tx.execute_batch(external::SCHEMA)?;
         tx.execute_batch(events::SCHEMA)?;
+        tx.execute_batch(missed::SCHEMA)?;
         // notify_seen gained `seen_at` after its initial release, to sweep an otherwise permanently-growing dedup ledger.
         add_column(&tx, "notify_seen", "seen_at", "INTEGER NOT NULL DEFAULT 0")?;
         // room_participants gained `seq`, the position in the room's participants vector. Rows written before it hold 0;
@@ -634,6 +640,8 @@ impl SqliteStore {
             // application messages, as every message did then.
             add_column(&tx, table, "handshake", "INTEGER NOT NULL DEFAULT 0")?;
         }
+        // events gained `missed_json`, what a mark says. No row before it is a mark.
+        add_column(&tx, "events", "missed_json", "TEXT")?;
         // messages gained `room`, which its Commits and proposals are counted by.
         add_column(&tx, "messages", "room", "TEXT")?;
         tx.commit()?;
@@ -932,8 +940,7 @@ impl SqliteStore {
     }
 
     /// L1: drop dedup entries older than `older_than_unix` - without this the ledger grows forever
-    /// (every distinct `/notify` body seen, ever). Ephemeral relay state, not durable storage, same
-    /// as `sweep_expired`'s welcomes/messages.
+    /// (every distinct `/notify` body seen, ever).
     pub fn sweep_expired_notify_seen(&self, older_than_unix: u64) -> anyhow::Result<usize> {
         let n = self.conn.execute(
             "DELETE FROM notify_seen WHERE seen_at < ?1",
@@ -2303,20 +2310,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// TTL sweep: drop welcomes/messages older than `older_than_unix`. Returns rows removed. Called
-    /// opportunistically (the queues are ephemeral delivery state, not durable storage).
-    pub fn sweep_expired(&self, older_than_unix: u64) -> anyhow::Result<usize> {
-        let w = self.conn.execute(
-            "DELETE FROM welcomes WHERE ts < ?1",
-            params![older_than_unix as i64],
-        )?;
-        let m = self.conn.execute(
-            "DELETE FROM messages WHERE ts < ?1",
-            params![older_than_unix as i64],
-        )?;
-        Ok(w + m)
-    }
-
     /// How many fanout bodies the dedup ledger holds (tests read it to prove a refused request stored nothing).
     #[cfg(test)]
     pub(crate) fn notify_seen_count(&self) -> i64 {
@@ -2511,20 +2504,6 @@ mod tests {
         assert!(
             s.enqueue_welcome("cap", b"w", 1).is_err(),
             "welcome queue cap enforced"
-        );
-    }
-
-    #[test]
-    fn sweep_drops_old_only() {
-        let s = SqliteStore::in_memory().unwrap();
-        s.enqueue_message("r", b"old", 100).unwrap();
-        s.enqueue_message("r", b"new", 1_000).unwrap();
-        let removed = s.sweep_expired(500).unwrap();
-        assert_eq!(removed, 1, "only the old item swept");
-        assert_eq!(
-            s.fetch_message("r").unwrap(),
-            Some(b"new".to_vec()),
-            "new survives"
         );
     }
 

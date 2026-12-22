@@ -120,7 +120,7 @@ async fn the_lane_refuses_a_public_application_message() {
         .provider
         .lock()
         .unwrap()
-        .lane_inbox(DAVE, 0, 0, 10)
+        .lane_inbox(DAVE, 0, 0, None, 10)
         .unwrap()
         .messages
         .is_empty());

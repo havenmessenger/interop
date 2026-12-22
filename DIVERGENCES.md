@@ -111,14 +111,24 @@ outbox, which a worker posts to that provider's `notify`.
   franking agent (DIV-9) and none in any other.
 - The sender's provider is not skipped for its own message: §5.5 does not require the hub to send it back, and asks
   the client and its provider to be ready for one.
-- Fan-out runs after the change is stored and never undoes it: a failure to queue is logged, and the message stays
-  accepted.
+- What is handed out is stored in the same write as the change it follows. When the store fails, none of it is kept and
+  the sender is told so, and the same request is taken again afterwards.
+- **A member whose queue has no room.** The draft does not say what a hub does then. This one keeps the change and tells
+  the member what they were not handed: the epochs of the Commits they missed and the last one's digest
+  (`mimihubd/README.md`, "What a user was not handed"). Commits and proposals have bounds of their own, per user and room,
+  that application messages do not use up. A Commit, Welcome or proposal above 1 MiB is refused before anything is
+  written, since every queue holds an item to the same size; from another hub, whose room it cannot refuse a change of,
+  this hub tells its members that they missed it.
+- **A new member whose Welcome queue has no room** refuses the Commit that adds them (`notAllowed`), so the room gains no
+  leaf that can never read it.
 
 The outbox follows §5.5 as mimid's does, where the draft leaves it open: one FIFO queue per room and destination
 provider, of which only the head is attempted, its bytes fixed so a retry is a byte-identical duplicate; `201`
-delivers it; a `4xx` other than `408` and `429` drops it and logs it; anything else retries after a backoff of 1 s
+delivers it; a `4xx` other than `408` and `429` drops it and logs it, and unless it is an application message the room's
+participants here are told that the provider's users missed it; anything else retries after a backoff of 1 s
 doubling to 5 min, or the `Retry-After` asked for, up to a day. A room's fan-out never expires while a provider is down; the operator
-sees each queue (`GET /mimi/v1/outbox`), with its head's last outcome, and can drop one (`dropOutbox`). A request the
+sees each queue (`GET /mimi/v1/outbox`), with its head's last outcome, and can drop one (`dropOutbox`), of which the
+room's participants here are told in the same way. A request the
 outbound client refuses (a peer whose name resolves into a refused range, or a directory naming another host) is
 retried like any failure, so that room's queue to that provider does not move until the operator changes the
 configuration or drops the queue; its last outcome is the refusal's reason. A provider's endpoints come from its

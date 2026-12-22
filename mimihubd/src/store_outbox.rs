@@ -108,6 +108,14 @@ pub(super) fn to_u64(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
+/// The room and the provider a queue is kept under.
+pub(crate) fn queue_of(room_uri: &str, domain: &str) -> (String, String) {
+    (
+        mimi_core::uri::canonical(room_uri),
+        domain.trim_end_matches('.').to_ascii_lowercase(),
+    )
+}
+
 impl SqliteStore {
     /// Append `body` to the queue for (`room_uri`, `domain`), due now. Returns its id.
     pub fn enqueue_fanout(
@@ -117,8 +125,7 @@ impl SqliteStore {
         body: &[u8],
         now_ms: u64,
     ) -> anyhow::Result<i64> {
-        let room_uri = mimi_core::uri::canonical(room_uri);
-        let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+        let (room_uri, domain) = queue_of(room_uri, domain);
         self.conn.execute(
             "INSERT INTO outbox (room_uri, domain, body, enqueued_at_ms, next_attempt_ms) VALUES (?1, ?2, ?3, ?4, ?4)",
             params![room_uri, domain, body, to_i64(now_ms)],
@@ -216,10 +223,22 @@ impl SqliteStore {
         Ok(queues)
     }
 
-    /// Drop the whole queue for (`room_uri`, `domain`), on the operator's word. Returns how many rows it held.
-    pub fn drop_outbox_queue(&self, room_uri: &str, domain: &str) -> anyhow::Result<usize> {
-        let room_uri = mimi_core::uri::canonical(room_uri);
-        let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+    /// Drop the whole queue for (`room_uri`, `domain`), handing each row's body to `each` first, in the queue's order.
+    /// Returns how many rows it held. `Provider::drop_outbox` is what the operator's word goes to: it tells the room.
+    pub(crate) fn drop_outbox_queue(
+        &self,
+        room_uri: &str,
+        domain: &str,
+        mut each: impl FnMut(&[u8]),
+    ) -> anyhow::Result<usize> {
+        let (room_uri, domain) = queue_of(room_uri, domain);
+        let mut statement = self
+            .conn
+            .prepare("SELECT body FROM outbox WHERE room_uri = ?1 AND domain = ?2 ORDER BY id")?;
+        let mut rows = statement.query(params![room_uri, domain])?;
+        while let Some(row) = rows.next()? {
+            each(row.get_ref(0)?.as_blob()?);
+        }
         Ok(self.conn.execute(
             "DELETE FROM outbox WHERE room_uri = ?1 AND domain = ?2",
             params![room_uri, domain],

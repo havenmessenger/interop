@@ -51,6 +51,8 @@ impl From<EventRow> for WireEvent {
             accepted_timestamp: row.accepted_ms,
             frank: row.frank.map(|frank| STANDARD.encode(frank)),
             consent: row.consent,
+            missed: row.missed,
+            missed_elsewhere: row.missed_elsewhere,
             received_at: row.received_at,
         }
     }

@@ -48,6 +48,7 @@ pub mod identifier_search;
 pub mod key_material_proxy;
 mod keypackage_consent;
 mod list_leaves;
+mod missed;
 #[cfg(test)]
 mod mls_fixtures;
 pub mod notify_source;
@@ -133,8 +134,8 @@ use crate::store::{ParticipantRow, SqliteStore};
 
 /// Published KeyPackages live this long before K2 expiry prunes them from claims.
 const KEYPACKAGE_TTL_SECS: u64 = 30 * 24 * 3600; // 30 days
-/// Queued welcomes/messages older than this are swept (ephemeral delivery state, not storage).
-const DELIVERY_TTL_SECS: u64 = 24 * 3600; // 24 hours
+/// How long the hub remembers what it was already sent, to know a duplicate by.
+const SEEN_TTL_SECS: u64 = 24 * 3600; // 24 hours
 
 /// Why `update` did not apply a request, in the terms §5.3's `UpdateRoomResponse` answers with.
 #[derive(Debug, PartialEq, Eq)]
@@ -163,6 +164,9 @@ pub enum UpdateRefusal {
     /// The store failed. This is the hub's own fault, not a verdict on the request.
     Store,
 }
+
+/// What a Commit is refused with when someone it adds has no room for their Welcome.
+const NO_ROOM_FOR_WELCOME: &str = "a user this Commit adds has no room for their Welcome";
 
 impl std::fmt::Display for UpdateRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -704,22 +708,30 @@ impl Provider {
             return Ok(Vec::new());
         };
         let mut users = Vec::new();
+        let mut refused = Vec::new();
         for kpref in members {
             if let Some(user) = self.store.client_for_kpref(&kpref)? {
                 // A Welcome into a room the user's consent does not cover is dropped for that user only.
                 if !self.deliver_welcome_consented(&user, &kpref, room)? {
                     continue;
                 }
-                // A user whose Welcome queue refuses it is skipped; the Welcome still reaches the others it names.
+                // A user whose Welcome queue refuses it is told they missed it; the Welcome still reaches the others it
+                // names. The room is another hub's, so its Commit stands.
                 let tree = message_and_tail.get(welcome.len()..);
                 match self.relay_welcome(&user, Some(room), &welcome, tree, now_unix) {
                     Ok(()) => users.push(user),
-                    Err(error) if error.downcast_ref::<store::QueueRefused>().is_some() => eprintln!(
-                        "[mimihubd] welcome: skipped a local user, its queue refused the Welcome: {error}"
-                    ),
+                    Err(error) if error.downcast_ref::<store::QueueRefused>().is_some() => {
+                        eprintln!(
+                            "[mimihubd] welcome: skipped a local user, its queue refused the Welcome: {error}"
+                        );
+                        refused.push(user);
+                    }
                     Err(error) => return Err(error),
                 }
             }
+        }
+        for user in &refused {
+            self.note_missed(user, room, missed::missed_of(&[&welcome]), now_unix)?;
         }
         Ok(users)
     }
@@ -768,17 +780,15 @@ impl Provider {
         self.store.fetch_message(recipient)
     }
 
-    /// Opportunistic TTL sweep of the delivery queues, the notify dedup ledger (both ephemeral relay
-    /// state, TTL-bounded), and never-claimed expired KeyPackages (L1: bounded on their own absolute
-    /// `not_after`, not the delivery TTL - a published-but-never-claimed KeyPackage has nothing to do
-    /// with how long a delivered message stays queued).
+    /// Forget what the hub was sent longer than a day ago, which only finds duplicates, and drop the KeyPackages past
+    /// their own `not_after`. The delivery queues are left alone, however old: a Commit that is gone unsaid leaves its
+    /// member behind in the room for good.
     pub fn sweep_expired(&self, now_unix: u64) -> anyhow::Result<usize> {
-        let ttl_cutoff = now_unix.saturating_sub(DELIVERY_TTL_SECS);
-        let delivery = self.store.sweep_expired(ttl_cutoff)?;
-        let notify = self.store.sweep_expired_notify_seen(ttl_cutoff)?
-            + self.store.sweep_followed_seen(ttl_cutoff)?;
+        let seen_cutoff = now_unix.saturating_sub(SEEN_TTL_SECS);
+        let seen = self.store.sweep_expired_notify_seen(seen_cutoff)?
+            + self.store.sweep_followed_seen(seen_cutoff)?;
         let keypackages = self.store.sweep_expired_keypackages(now_unix)?;
-        Ok(delivery + notify + keypackages)
+        Ok(seen + keypackages)
     }
 
     // ---- M5: /notify idempotency ----
@@ -2138,7 +2148,7 @@ impl Provider {
     }
 
     /// Run `writes`, a change to `room_uri` and the hand-out of `what` changed it, as one write. A hand-out the store
-    /// fails takes the change back with it.
+    /// fails takes the change back with it, and so does a new member here whose queue has no room for their Welcome.
     fn in_one_write(
         &self,
         what: &str,
@@ -2147,6 +2157,11 @@ impl Provider {
     ) -> Result<(), UpdateRefusal> {
         let written = self.store.atomically(|| {
             writes()?.map_err(|error| {
+                // Of what is handed out, only a new member's Welcome ends the write when a queue refuses it.
+                if error.downcast_ref::<store::QueueRefused>().is_some() {
+                    eprintln!("[mimihubd] {what} for {room_uri} is refused: a new member's Welcome queue refused the Welcome: {error}");
+                    return UpdateRefusal::Limit(NO_ROOM_FOR_WELCOME);
+                }
                 eprintln!("[mimihubd] fan-out: {what} for {room_uri} could not be queued, so nothing of it is kept: {error}");
                 UpdateRefusal::Store
             })

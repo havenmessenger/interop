@@ -1257,11 +1257,17 @@ mod client_lane_consent_retry_tests;
 #[path = "http_client_lane_consent_tests.rs"]
 mod client_lane_consent_tests;
 #[cfg(test)]
+#[path = "http_client_lane_epoch_tests.rs"]
+mod client_lane_epoch_tests;
+#[cfg(test)]
 #[path = "http_client_lane_frank_tests.rs"]
 mod client_lane_frank_tests;
 #[cfg(test)]
 #[path = "http_client_lane_key_package_clients_tests.rs"]
 mod client_lane_key_package_clients_tests;
+#[cfg(test)]
+#[path = "http_client_lane_missed_tests.rs"]
+mod client_lane_missed_tests;
 #[cfg(test)]
 #[path = "http_client_lane_relay_peer_tests.rs"]
 mod client_lane_relay_peer_tests;

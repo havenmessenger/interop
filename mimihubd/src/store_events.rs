@@ -5,16 +5,19 @@
 //! server reads that sequence by pull (`events/wait`, `events/fetch`, `events/ack` on the client lane) or has it pushed
 //! (`event_push.rs`); both read the same rows and move the same cursor.
 //!
-//! - `seq` is the previous `seq` plus one, taken in the transaction that writes the row: gap-free, monotonic per
-//!   provider, never reused, across every user and room.
+//! - `seq` is the last `seq` given out plus one, taken in the transaction that writes the row: rising, per provider,
+//!   never reused, across every user and room. A number is missing only where a mark moved to the end
+//!   (`store_missed.rs`).
 //! - A row leaves only when an acknowledgement covers it. Nothing expires, so no `seq` past the cursor disappears
-//!   unseen; the per-user bounds refuse new items at enqueue instead, before they get a `seq`.
+//!   unseen; the per-user bounds refuse new items at enqueue instead, before they get a `seq`, and a mark says so.
 //! - `user` is always the user's canonical URI. MLS bytes are kept as they arrived and never read.
 
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
-use super::{accepted_ms_from_sql, accepted_ms_to_sql, HubAcceptance, QueueRefused, SqliteStore};
+use super::{
+    accepted_ms_from_sql, accepted_ms_to_sql, HubAcceptance, Mark, QueueRefused, SqliteStore,
+};
 
 pub(super) const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS events (
@@ -44,14 +47,16 @@ pub const MAX_PENDING_MESSAGES: i64 = super::MAX_QUEUE_MESSAGES;
 // LIMIT-REASON: input: consent changes come from peers; a user's backlog of them is bounded like their messages
 pub const MAX_PENDING_CONSENT: i64 = super::MAX_QUEUE_MESSAGES;
 
-pub use mimihubd_api::wire::{ConsentChange, EventKind};
+pub use mimihubd_api::wire::{ConsentChange, EventKind, Missed, MissedElsewhere};
 
 /// How a kind is stored.
-fn kind_str(kind: EventKind) -> &'static str {
+pub(super) fn kind_str(kind: EventKind) -> &'static str {
     match kind {
         EventKind::Welcome => "welcome",
         EventKind::Message => "message",
         EventKind::Consent => "consent",
+        EventKind::Missed => "missed",
+        EventKind::MissedElsewhere => "missed_elsewhere",
         EventKind::Unrecognised => "unrecognised",
     }
 }
@@ -62,6 +67,8 @@ fn kind_parse(text: &str) -> Option<EventKind> {
         "welcome" => Some(EventKind::Welcome),
         "message" => Some(EventKind::Message),
         "consent" => Some(EventKind::Consent),
+        "missed" => Some(EventKind::Missed),
+        "missed_elsewhere" => Some(EventKind::MissedElsewhere),
         _ => None,
     }
 }
@@ -72,6 +79,8 @@ fn kind_cap(kind: EventKind) -> i64 {
         EventKind::Welcome => MAX_PENDING_WELCOMES,
         EventKind::Message => MAX_PENDING_MESSAGES,
         EventKind::Consent => MAX_PENDING_CONSENT,
+        // Marks are bounded where they are written (`store_missed.rs`), which is the one place that writes them.
+        EventKind::Missed | EventKind::MissedElsewhere => 0,
         // The hub writes only the kinds it knows; `append` refuses this one before any cap applies.
         EventKind::Unrecognised => 0,
     }
@@ -92,6 +101,10 @@ pub struct EventRow {
     /// For an application message, the encoded `Frank` the room's hub sent with it, as sent.
     pub frank: Option<Vec<u8>>,
     pub consent: Option<ConsentChange>,
+    /// For a mark of the user's own, what they were not handed.
+    pub missed: Option<Missed>,
+    /// For a mark of another provider, what its users were not handed.
+    pub missed_elsewhere: Option<MissedElsewhere>,
     pub received_at: i64,
 }
 
@@ -107,6 +120,8 @@ impl std::fmt::Debug for EventRow {
             .field("accepted_ms", &self.accepted_ms)
             .field("frank_len", &self.frank.as_ref().map(Vec::len))
             .field("consent", &self.consent)
+            .field("missed", &self.missed)
+            .field("missed_elsewhere", &self.missed_elsewhere)
             .finish()
     }
 }
@@ -151,6 +166,7 @@ impl SqliteStore {
             .map(|bytes| EventInsert {
                 bytes: Some(*bytes),
                 consent_json: None,
+                missed_json: None,
                 ratchet_tree_option,
                 acceptance,
             })
@@ -177,6 +193,7 @@ impl SqliteStore {
             &[EventInsert {
                 bytes: None,
                 consent_json: Some(json),
+                missed_json: None,
                 ratchet_tree_option: None,
                 acceptance: HubAcceptance::default(),
             }],
@@ -203,8 +220,8 @@ impl SqliteStore {
     ) -> anyhow::Result<(Vec<EventRow>, bool)> {
         let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
         let mut statement = self.conn.prepare(
-            "SELECT seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option, accepted_ms, frank \
-             FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            "SELECT seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option, accepted_ms, frank, \
+             missed_json FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
         )?;
         let rows = statement.query_map(params![after_seq, limit.saturating_add(1)], |r| {
             Ok((
@@ -218,6 +235,7 @@ impl SqliteStore {
                 r.get::<_, Option<Vec<u8>>>(7)?,
                 r.get::<_, Option<i64>>(8)?,
                 r.get::<_, Option<Vec<u8>>>(9)?,
+                r.get::<_, Option<String>>(10)?,
             ))
         })?;
         let mut out = Vec::new();
@@ -235,6 +253,7 @@ impl SqliteStore {
                 ratchet_tree_option,
                 accepted_ms,
                 frank,
+                missed_json,
             ) = row?;
             let len =
                 bytes.as_ref().map_or(0, Vec::len) + consent_json.as_ref().map_or(0, String::len);
@@ -250,6 +269,13 @@ impl SqliteStore {
             let consent = consent_json
                 .map(|json| serde_json::from_str::<ConsentChange>(&json))
                 .transpose()?;
+            let (missed, missed_elsewhere) = match missed_json {
+                Some(json) => match Mark::read(kind, &json)? {
+                    Mark::Own(missed) => (Some(missed), None),
+                    Mark::Elsewhere(missed) => (None, Some(missed)),
+                },
+                None => (None, None),
+            };
             out.push(EventRow {
                 seq,
                 kind,
@@ -260,6 +286,8 @@ impl SqliteStore {
                 accepted_ms: accepted_ms_from_sql(accepted_ms),
                 frank,
                 consent,
+                missed,
+                missed_elsewhere,
                 received_at: ts,
             });
         }
@@ -329,15 +357,34 @@ impl SqliteStore {
     }
 }
 
-/// Append `rows` (each a payload or a consent JSON) for `user` inside `tx`, numbering them from the cursor.
-/// One event to write: its bytes, its consent change, a Welcome's tree option, and what the room's hub said of a message.
+/// One event to write: its bytes, its consent change, its mark, a Welcome's tree option, and what the room's hub said of
+/// a message.
+#[derive(Default)]
 struct EventInsert<'a> {
     bytes: Option<&'a [u8]>,
     consent_json: Option<String>,
+    missed_json: Option<String>,
     ratchet_tree_option: Option<&'a [u8]>,
     acceptance: HubAcceptance<'a>,
 }
 
+/// Append a mark for `user` and `room`, both canonical, inside `tx`. The caller bounds how many wait.
+pub(super) fn append_mark_in(
+    tx: &rusqlite::Connection,
+    user: &str,
+    room: &str,
+    kind: EventKind,
+    missed_json: String,
+    now_unix: u64,
+) -> anyhow::Result<()> {
+    let row = EventInsert {
+        missed_json: Some(missed_json),
+        ..EventInsert::default()
+    };
+    insert_in(tx, kind, user, Some(room), &[row], false, now_unix)
+}
+
+/// Append `rows` (each a payload or a consent JSON) for `user` inside `tx`, when the user's backlog has room for all.
 fn append_in(
     tx: &rusqlite::Connection,
     kind: EventKind,
@@ -392,6 +439,19 @@ fn append_in(
             .into());
         }
     }
+    insert_in(tx, kind, &user, room.as_deref(), rows, handshake, now_unix)
+}
+
+/// Write `rows` for `user` inside `tx`, numbering them from the cursor.
+fn insert_in(
+    tx: &rusqlite::Connection,
+    kind: EventKind,
+    user: &str,
+    room: Option<&str>,
+    rows: &[EventInsert<'_>],
+    handshake: bool,
+    now_unix: u64,
+) -> anyhow::Result<()> {
     let mut seq: i64 = tx.query_row("SELECT last_seq FROM event_cursor WHERE id = 1", [], |r| {
         r.get(0)
     })?;
@@ -401,8 +461,9 @@ fn append_in(
             .ok_or_else(|| anyhow::anyhow!("event sequence exhausted"))?;
         tx.execute(
             "INSERT INTO events \
-             (seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option, accepted_ms, frank, handshake) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             (seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option, accepted_ms, frank, handshake, \
+              missed_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 seq,
                 kind_str(kind),
@@ -414,7 +475,8 @@ fn append_in(
                 row.ratchet_tree_option,
                 accepted_ms_to_sql(row.acceptance.accepted_ms),
                 row.acceptance.frank,
-                i64::from(handshake)
+                i64::from(handshake),
+                row.missed_json
             ],
         )?;
     }
