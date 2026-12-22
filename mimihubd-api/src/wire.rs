@@ -66,14 +66,15 @@ pub struct Missed {
     pub welcome: bool,
 }
 
-/// What the users of another provider were not handed of a room, because that provider refused it for good. It is said to
-/// the room's participants on this provider, who miss nothing by it: a client goes on in the room, and may tell its user.
+/// What the users of another provider were not handed of a room, because that provider refused it for good or this hub's
+/// operator dropped the queue it waited in. It is said to the room's participants on this provider, who miss nothing by
+/// it: a client goes on in the room, and may tell its user.
 /// What the user misses themselves is only ever a [`Missed`] of their own.
 ///
 /// A hub keeps at most two of these per user, room and provider, in the way it does for [`Missed`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissedElsewhere {
-    /// The domain of the provider that refused it.
+    /// The domain of the provider whose users were not handed it.
     pub provider: String,
     pub missed: Missed,
 }

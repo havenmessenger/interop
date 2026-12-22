@@ -6,6 +6,44 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-22
+
+Implements draft-ietf-mimi-protocol-07, draft-ietf-mimi-content-10, draft-ietf-mimi-room-policy-04,
+draft-ietf-mls-extensions-11 and draft-atwood-mimi-provider-auth-00, and reads the `did_webvh` credential of
+draft-atwood-mls-didwebvh-credential beside Basic ones. The minor version is for what a peer and a caller of the crates
+see change. mimihubd-api, the client lane as a library, is in a release for the first time, as 0.2.0.
+
+### Before you upgrade from 0.1.0
+- The daemon is `mimihubd`, not `mimi-hubd`: the binary, the package, its unit, user and paths, and the container image.
+  The entry on the rename, under Changes, has the steps to carry the configuration and the store over.
+- Take a copy of the store with the hub stopped. The store then runs in write-ahead logging: from the first start it is
+  three files, the database with `-wal` and `-shm` beside it, and the first alone is not a whole copy.
+- `MIMI_SERVER_CERT` needs the `clientAuth` extended key usage for requests to other providers, unless `MIMI_CLIENT_CERT`
+  names another certificate.
+- A room this hub keeps no ratchet tree for is refused changes until a Commit brings the tree. `untracked_rooms =
+  "accept"` in the policy keeps the old behaviour, which checks no one.
+- Every peer request needs a `From` its proof authenticates, and a peer acts only for users of the domain it proved.
+  `GET /mimi/v1/keyMaterial?user=` is gone from the peer listener: a peer asks with the draft's `keyMaterial`.
+- What is queued for this provider's own users is read on the client lane (`MIMI_LANE_BIND_ADDR`) or the operator's
+  loopback listener, and by no peer.
+
+### API changes (mimi-core)
+- `commit_wire`: `AddedClient::identity` is an `Option`, `UnreadAppData` carries `update`, and `ReadProposal` has
+  `Update`.
+- `FanoutMessage::decode` refuses a message without the tail its arm selects, and bytes after it.
+- `SubmitMessageResponse::Accepted` has `frank`, `AbuseReport` has `messages`, and a room policy's `Role` keeps its two
+  participant-count constraints.
+
+### Open divergences
+DIV-1 (GroupInfo and external-commit join only for rooms whose tree the hub keeps), DIV-3 (no assets or OHTTP), DIV-4
+(identifierQuery answers a single Handle or Nick query), DIV-5 (what the outbox does where the draft is silent), DIV-6
+(client identity not bound to the channel), DIV-8 (an attached message is read as MIMI content and not kept), DIV-10
+(operations with no wire route), DIV-12 (a Partial GroupInfo is rebuilt at the hub), DIV-13 (an exhausted client is
+answered partialSuccess), DIV-15 (three room-policy components are read), DIV-16 (a client CA names any provider domain
+until it is bound), DIV-17 (content-10 against content-09 peers), DIV-18 (two flags of the operational policy), DIV-19
+(the client lane), DIV-21 to DIV-24, DIV-26 and DIV-27. See DIVERGENCES.md for each.
+
+### Changes
 - mimihubd: what a room takes and what is handed out of it are one write. A hub stopped, or a store that fails, between
   the two could leave a room at an epoch its members never got the Commit for; now the sender hears that nothing was taken
   and the same request is taken again. The same holds for held proposals, application messages, and what another hub sends
