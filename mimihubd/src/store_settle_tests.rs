@@ -12,16 +12,16 @@ fn scratch(test: &str) -> std::path::PathBuf {
     dir
 }
 
-/// Whether the database file by itself, copied away from its log, has `handle` enrolled.
+/// Whether the database file by itself, copied away from its log, has `handle` enrolled. A file that does not open has
+/// not: while a reader holds back part of the log, SQLite copies some pages of a change and not others.
 fn alone_has(dir: &std::path::Path, handle: &str) -> bool {
     let lone = dir.join("lone").join("hub.db");
     let _ = std::fs::remove_dir_all(dir.join("lone"));
     std::fs::create_dir_all(dir.join("lone")).unwrap();
     std::fs::copy(dir.join("hub.db"), &lone).unwrap();
     SqliteStore::open(lone.to_str().unwrap())
-        .unwrap()
-        .is_enrolled(handle)
-        .unwrap()
+        .and_then(|store| store.is_enrolled(handle))
+        .unwrap_or(false)
 }
 
 #[test]

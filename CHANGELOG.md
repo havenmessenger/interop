@@ -24,8 +24,8 @@ through. The first start rewrites the store once; it needs no step of yours.
   created on the client lane has by default, and it refuses that room's senders.
 - From the first start of 0.2.0 the store is three files, the database with `-wal` and `-shm` beside it. After a clean
   stop the database file alone is the whole store, and the hub's last line says so. While the hub runs, or after it was
-  killed, the first alone lacks the latest changes: copy all three, or let the hub write whole copies
-  (`MIMI_SNAPSHOT_DIR`).
+  killed, the first alone lacks the latest changes and may not open at all: stop the hub and copy, copy all three after
+  a kill, or let the running hub write whole copies (`MIMI_SNAPSHOT_DIR`).
 - What is queued for this provider's own users is read on the client lane (`MIMI_LANE_BIND_ADDR`) or the operator's
   loopback listener. The peer listener answers 403 for them to every certificate, this provider's own included, so set
   one of the two up before you upgrade. With 0.1.0's settings alone nothing queued is lost and nothing is handed out.
