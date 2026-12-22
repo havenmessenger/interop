@@ -22,9 +22,10 @@ through. The first start rewrites the store once; it needs no step of yours.
 - Copy the store first, with the hub stopped: for 0.1.0 that is the one database file. That copy is the way back.
   0.1.0 starts on a store 0.2.0 has used, but it cannot read a room policy with a newer capability, which every room
   created on the client lane has by default, and it refuses that room's senders.
-- From the first start of 0.2.0 the store is three files, the database with `-wal` and `-shm` beside it, and they stay
-  after a clean stop. The first alone lacks the latest changes, also while the hub is stopped: copy all three, or let
-  the hub write whole copies (`MIMI_SNAPSHOT_DIR`).
+- From the first start of 0.2.0 the store is three files, the database with `-wal` and `-shm` beside it. After a clean
+  stop the database file alone is the whole store, and the hub's last line says so. While the hub runs, or after it was
+  killed, the first alone lacks the latest changes: copy all three, or let the hub write whole copies
+  (`MIMI_SNAPSHOT_DIR`).
 - What is queued for this provider's own users is read on the client lane (`MIMI_LANE_BIND_ADDR`) or the operator's
   loopback listener. The peer listener answers 403 for them to every certificate, this provider's own included, so set
   one of the two up before you upgrade. With 0.1.0's settings alone nothing queued is lost and nothing is handed out.
@@ -38,7 +39,10 @@ through. The first start rewrites the store once; it needs no step of yours.
   takes changes in every room without a tree as 0.1.0 did, and checks no one.
 - The hub now makes requests to other providers, with `MIMI_SERVER_CERT` as its client certificate unless
   `MIMI_CLIENT_CERT` names another or the hub signs its requests. A certificate that lists extended key usages needs
-  `clientAuth` among them. The hub starts without it and does not warn; a peer running mimihubd refuses the handshake.
+  `clientAuth` among them, or the hub does not start. A certificate from a public CA often has `serverAuth` only, so
+  0.1.0's settings alone may no longer be enough: name another certificate in `MIMI_CLIENT_CERT` and `MIMI_CLIENT_KEY`,
+  or have the hub sign its requests with `MIMI_SIGNING_KEY` and `MIMI_SIGNING_SELECTOR`. Check the certificate first:
+  `openssl x509 -noout -ext extendedKeyUsage -in <file>`.
 - Every peer request needs a `From` its proof authenticates, and a peer acts only for users of the domain it proved.
   `GET /mimi/v1/keyMaterial?user=` is gone from the peer listener: a peer asks with the draft's `keyMaterial`.
 
@@ -244,8 +248,16 @@ until it is bound), DIV-17 (content-10 against content-09 peers), DIV-18 (two fl
 - `mimihubd`: **the store runs in write-ahead logging.** A store made in rollback-journal mode converts on its first open,
   with its data as it was, and keeps the mode from then on. A reader no longer holds up the hub's writes, so a copy of
   the store or an operator's read does not stall requests, and `mimihubd enroll` beside a running hub works as before.
-  **For operators:** the store is now the database file with `-wal` and `-shm` files beside it, and the file alone is not
-  a whole copy. Stop the hub and copy all three, never the file by itself while it runs.
+  **For operators:** the store is now the database file with `-wal` and `-shm` files beside it. Never copy the file by
+  itself while the hub runs: it is a whole copy only after a clean stop.
+- `mimihubd`: a clean stop (SIGTERM or SIGINT) puts everything into the database file as its last act, so the file alone
+  is the whole store while the hub is stopped. It waits up to 20 seconds for another connection that is using the store.
+  If one still keeps changes in the `-wal` file, the hub says so as it stops, and nothing is lost: keep the three files
+  together.
+- `mimihubd`: **the hub does not start with a client certificate its peers refuse.** The certificate it presents to other
+  providers, `MIMI_CLIENT_CERT` or else `MIMI_SERVER_CERT`, must have `clientAuth` if it lists extended key usages. The
+  refusal names the setting and what to set instead. A hub that signs its requests and names no `MIMI_CLIENT_CERT`
+  presents no certificate and is not affected.
 - `mimihubd`: the hub can snapshot its own store, for a backup that never opens the live file. With
   `MIMI_SNAPSHOT_DIR` set, every `MIMI_SNAPSHOT_EVERY_SECS` (an hour) a read-only connection of the hub's own runs
   `VACUUM INTO` to write `<UTC stamp>.db`. The store runs in write-ahead logging, so requests go on while it reads.

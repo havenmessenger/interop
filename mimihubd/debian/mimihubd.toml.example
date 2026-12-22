@@ -18,6 +18,8 @@ db_path = "/var/lib/mimihubd/hub.db"
 
 # mTLS material (all three required, no defaults). See the quickstart in README.md for how to
 # generate a throwaway CA + server + client certificate set for testing.
+# The hub also presents server_cert to other providers, unless client_cert or a signing key is set. If
+# it lists extended key usages it then needs clientAuth among them, or the hub does not start.
 server_cert = "/etc/mimihubd/server-cert.pem"
 server_key = "/etc/mimihubd/server-key.pem"
 client_ca = "/etc/mimihubd/ca-cert.pem"

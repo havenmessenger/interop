@@ -49,6 +49,8 @@ pub use consent_outbox::ConsentQueue;
 mod events;
 #[path = "store_missed.rs"]
 mod missed;
+#[path = "store_settle.rs"]
+mod settle;
 pub use events::{ConsentChange, EventAck, EventCursor, EventKind, EventRow};
 pub(crate) use missed::Mark;
 pub use missed::MissedRow;
@@ -573,7 +575,7 @@ impl SqliteStore {
         // Write-ahead logging: a reader never holds up the writer, so a copy of the store or an operator's read does not
         // stall requests. The mode is kept in the file: a store made in rollback-journal mode converts on its first open
         // here, with its data as it was. The store is then hub.db with hub.db-wal and hub.db-shm beside it, and hub.db
-        // alone is no longer a whole copy. An in-memory store keeps the mode SQLite gives it.
+        // alone is a whole copy only after a clean stop (`clean_stop`). An in-memory store keeps the mode SQLite gives it.
         switch_to_wal(&conn)?;
         // The schema and its migrations run in one IMMEDIATE transaction, which takes the write lock before it reads. A
         // deferred one that read and then wrote could be refused at once ("database is locked", without the busy handler,

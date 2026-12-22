@@ -8,7 +8,8 @@
 //!
 //!   MIMI_PROVIDER_DOMAIN   this hub's domain (required, no default - see README.md quickstart)
 //!   MIMI_BIND_ADDR         listen address (default 0.0.0.0:8443)
-//!   MIMI_DB_PATH           SQLite path (default /var/lib/mimi/provider.db)
+//!   MIMI_DB_PATH           SQLite path (default /var/lib/mimi/provider.db); after a clean stop (SIGTERM or SIGINT)
+//!                          this file alone is the whole store
 //!   MIMI_SERVER_CERT       PEM path, this hub's TLS server certificate + chain
 //!   MIMI_SERVER_KEY        PEM path, this hub's TLS server private key
 //!   MIMI_CLIENT_CA         PEM path, the CA that signs client certificates for peers this hub trusts
@@ -54,7 +55,8 @@
 //!   MIMI_PEER_TRUST        optional; `system` (default: the system roots plus MIMI_CLIENT_CA) or `bundle`
 //!                          (MIMI_CLIENT_CA only), the roots a peer's server certificate may chain to
 //!   MIMI_CLIENT_CERT       optional, with MIMI_CLIENT_KEY; PEM paths of the certificate and key outbound requests
-//!   MIMI_CLIENT_KEY        present, when MIMI_SERVER_CERT cannot serve (it needs the clientAuth extended key usage)
+//!   MIMI_CLIENT_KEY        present, when MIMI_SERVER_CERT cannot serve. A certificate that lists extended key usages
+//!                          needs clientAuth among them; the hub does not start with one that peers refuse
 //!   MIMI_HUB_MLS_KEY       optional; a file holding the hub's own MLS signing key (base64 32-byte Ed25519 seed),
 //!                          which signs groupInfo answers; without it every groupInfo request is answered notAuthorized
 //!   MIMI_FRANKING_KEYS     optional; a TOML file, readable by the hub's account alone (0600), of the hub's
@@ -436,7 +438,14 @@ async fn main() -> anyhow::Result<()> {
         Duration::from_secs(30),
     )
     .await?;
-    Ok(())
+    // The other listeners and the workers run until the process ends, so it ends here, with the store still held:
+    // nothing is written after the log has gone into the database file.
+    let _held = mimihubd::clean_stop::settle_store(
+        &shared,
+        &db_path,
+        mimihubd::clean_stop::OTHER_CONNECTION_WAIT,
+    );
+    std::process::exit(0)
 }
 
 /// The client lane's address, TLS config and key file, when `MIMI_LANE_BIND_ADDR` is set; all four settings or none.
@@ -520,7 +529,8 @@ fn outbound_settings(
         ),
     };
     // A client certificate: MIMI_CLIENT_CERT/KEY when set; else the server's, but only for a hub that does not sign,
-    // since a server certificate without the clientAuth extended key usage is refused by a strict peer.
+    // since a server certificate without the clientAuth extended key usage is refused by a strict peer. One of either
+    // kind without it stops the start.
     let client_certificate = match (
         resolved["MIMI_CLIENT_CERT"].as_deref(),
         resolved["MIMI_CLIENT_KEY"].as_deref(),
@@ -533,6 +543,13 @@ fn outbound_settings(
         (None, None) => None,
         _ => anyhow::bail!("MIMI_CLIENT_CERT and MIMI_CLIENT_KEY are set together or not at all"),
     };
+    if let Some((cert, _)) = &client_certificate {
+        let setting = match resolved["MIMI_CLIENT_CERT"] {
+            Some(_) => "MIMI_CLIENT_CERT",
+            None => "MIMI_SERVER_CERT",
+        };
+        mimihubd::client_certificate::require_client_auth(cert, setting)?;
+    }
     Ok(OutboundSettings {
         own_domain: domain.to_string(),
         client_certificate,

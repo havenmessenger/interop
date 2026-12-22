@@ -29,7 +29,9 @@ pub mod consent_delivery;
 mod credential;
 pub use credential::configure_did_webvh;
 mod app_components_update;
+pub mod clean_stop;
 pub mod client_ca_domains;
+pub mod client_certificate;
 #[cfg(test)]
 mod didwebvh_fixtures;
 mod didwebvh_rules;
