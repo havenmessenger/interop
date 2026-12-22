@@ -7,35 +7,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use mimi_core::participant_list::{
-    encode_participant_list_data, encode_participant_list_update, ParticipantListData,
-    ParticipantListUpdate, UserRolePair,
-};
-use mimi_core::protocol_wire::{
-    FanoutMessage, GroupInfoOption, GroupInfoRepresentation, HandshakeBundle, PROTOCOL_MLS10,
-};
+use mimi_core::protocol_wire::{FanoutMessage, HandshakeBundle, PROTOCOL_MLS10};
 use openmls::prelude::tls_codec::Serialize as _;
-use openmls::prelude::{KeyPackage, LeafNodeParameters, MlsGroup};
+use openmls::prelude::{LeafNodeParameters, MlsGroup};
 use rusqlite::types::Value;
 
-use crate::didwebvh_fixtures::{commit_welcoming, group_with, Change};
+use crate::didwebvh_fixtures::group_with;
 use crate::follower::FollowedDelivery;
 use crate::mls_fixtures::Member;
 use crate::notify_source::VerifiedNotifySource;
-use crate::peer::PeerIdentity;
 use crate::room_tree::PARTICIPANT_LIST_COMPONENT;
 use crate::submit::Acceptance;
+use crate::update_fixtures::{adds, list, taken, ALICE, BOB, CAROL, DOMAIN, NOW, ROOM};
 use crate::Provider;
-
-const DOMAIN: &str = "hub.example";
-const NOW: u64 = 1_700_000_000;
-const ROOM: &str = "mimi://hub.example/r/room";
-/// The committer, a user of another provider.
-const ALICE: &str = "mimi://member.example/u/alice";
-/// A user of this hub.
-const BOB: &str = "mimi://hub.example/u/bob";
-/// A user of a third provider.
-const CAROL: &str = "mimi://c.example/u/carol";
 
 /// Columns that hold the time of the write, which differs between two runs of one request.
 const TIMES: [&str; 7] = [
@@ -225,70 +209,6 @@ fn assert_needs(needed: &BTreeSet<String>, expected: &[&str]) {
     );
 }
 
-fn list(users: &[&str]) -> Vec<u8> {
-    encode_participant_list_data(&ParticipantListData {
-        participants: users.iter().map(|user| pair(user)).collect(),
-    })
-    .unwrap()
-}
-
-fn pair(user: &str) -> UserRolePair {
-    UserRolePair {
-        user_uri: user.to_string(),
-        role_index: 1,
-    }
-}
-
-/// Alice's Commit adding `key_package`, listing `added` beside `listed`, as its `update` request.
-fn adds(
-    alice: &Member,
-    group: &mut MlsGroup,
-    key_package: KeyPackage,
-    listed: &[&str],
-    added: &str,
-) -> Vec<u8> {
-    let update = ParticipantListUpdate {
-        added_participants: vec![pair(added)],
-        ..ParticipantListUpdate::default()
-    };
-    let after: Vec<&str> = listed.iter().copied().chain([added]).collect();
-    let (commit, group_info, tree, welcome) = commit_welcoming(
-        group,
-        alice,
-        Change {
-            key_packages: vec![key_package],
-            updates: vec![(
-                PARTICIPANT_LIST_COMPONENT,
-                encode_participant_list_update(&update).unwrap(),
-                list(&after),
-            )],
-            ..Change::default()
-        },
-    );
-    HandshakeBundle::Commit {
-        proposal_or_commit: commit,
-        welcome: welcome.map(|welcome| welcome.tls_serialize_detached().unwrap()),
-        group_info_option: GroupInfoOption {
-            representation: GroupInfoRepresentation::Full,
-            payload: group_info,
-        },
-        ratchet_tree_option: [&[1u8][..], &tree].concat(),
-    }
-    .encode()
-    .unwrap()
-}
-
-/// Whether the hub took `request` from Alice's provider.
-fn taken(hub: &Provider, request: &[u8]) -> bool {
-    hub.apply_update_request(
-        ROOM,
-        request,
-        Some(&PeerIdentity::signed("member.example")),
-        NOW,
-    )
-    .is_ok()
-}
-
 /// A hub Bob published a KeyPackage at and let Alice add him to the room, Alice's group, and her first Commit, which
 /// adds him.
 fn before_the_first_commit(tag: &str) -> (Prepared, Member, MlsGroup, Vec<u8>) {
@@ -305,7 +225,7 @@ fn before_the_first_commit(tag: &str) -> (Prepared, Member, MlsGroup, Vec<u8>) {
         ROOM.as_bytes(),
         &[(PARTICIPANT_LIST_COMPONENT, list(&[ALICE]))],
     );
-    let first = adds(&alice, &mut group, bobs, &[ALICE], BOB);
+    let first = adds(&alice, &mut group, vec![bobs], &[ALICE], &[BOB]);
     (prepared, alice, group, first)
 }
 
@@ -349,7 +269,7 @@ fn a_rooms_first_commit_is_one_write() {
 fn a_commit_and_its_hand_out_are_one_write() {
     let (prepared, alice, mut group) = a_tracked_room("commit");
     let carols = Member::new(CAROL).key_package();
-    let commit = adds(&alice, &mut group, carols, &[ALICE, BOB], CAROL);
+    let commit = adds(&alice, &mut group, vec![carols], &[ALICE, BOB], &[CAROL]);
     let needed = needed_tables(&prepared, "PLANT-COMMIT-IN-PARTS", |hub| {
         taken(hub, &commit)
     });
@@ -394,6 +314,13 @@ fn a_held_proposal_and_its_hand_out_are_one_write() {
 #[test]
 fn an_application_message_is_one_write() {
     let (prepared, alice, mut group) = a_tracked_room("message");
+    // Carol's provider is one the message leaves for; Alice's own already has it.
+    let carols = Member::new(CAROL).key_package();
+    let commit = adds(&alice, &mut group, vec![carols], &[ALICE, BOB], &[CAROL]);
+    assert!(
+        taken(&prepared.hub(), &commit),
+        "the hub takes Carol's Commit"
+    );
     let message = group
         .create_message(&alice.provider, &alice.signer, b"hello")
         .unwrap()

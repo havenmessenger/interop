@@ -22,7 +22,7 @@ use openmls::prelude::MlsMessageIn;
 use sha2::{Digest, Sha256};
 
 use crate::notify_source::VerifiedNotifySource;
-use crate::store::HubAcceptance;
+use crate::store::{Carried, HubAcceptance};
 use crate::{NotifyOutcome, Provider};
 
 /// What a `notify` for a room on another hub came to.
@@ -119,9 +119,15 @@ impl Provider {
                 None,
             ),
         };
+        let carried = if crate::submit::is_application_message(message) {
+            Carried::Application
+        } else {
+            Carried::Handshake
+        };
         let acceptance = HubAcceptance {
             accepted_ms: Some(fanout.timestamp),
             frank,
+            carried,
         };
         // A member whose queue refuses the message is skipped (and logged); the others still get it.
         let (queued, _skipped) =

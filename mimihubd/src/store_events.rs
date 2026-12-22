@@ -37,7 +37,8 @@ INSERT OR IGNORE INTO event_cursor (id, last_seq, acked_through) VALUES (1, 0, 0
 
 /// The most Welcomes one user may have waiting in the stream, as the per-user Welcome queue allows.
 pub const MAX_PENDING_WELCOMES: i64 = super::MAX_QUEUE_WELCOMES;
-/// The most room messages one user may have waiting in the stream, as the per-user message queue allows.
+/// The most application messages one user may have waiting in the stream, as the per-user message queue allows. A
+/// room's Commits and proposals are bounded apart, per user and room (`MAX_QUEUE_HANDSHAKES`).
 pub const MAX_PENDING_MESSAGES: i64 = super::MAX_QUEUE_MESSAGES;
 /// The most consent changes one user may have waiting in the stream.
 // LIMIT-REASON: input: consent changes come from peers; a user's backlog of them is bounded like their messages
@@ -140,14 +141,11 @@ impl SqliteStore {
         acceptance: HubAcceptance<'_>,
         now_unix: u64,
     ) -> anyhow::Result<()> {
-        if items
-            .iter()
-            .any(|bytes| bytes.is_empty() || bytes.len() > super::MAX_ITEM_BYTES)
-        {
-            return Err(
-                QueueRefused(format!("item must be 1..={} bytes", super::MAX_ITEM_BYTES)).into(),
-            );
-        }
+        let max = match kind {
+            EventKind::Welcome => super::MAX_HANDSHAKE_BYTES,
+            _ => acceptance.carried.max_bytes(),
+        };
+        super::within_bounds(items, max)?;
         let rows: Vec<EventInsert<'_>> = items
             .iter()
             .map(|bytes| EventInsert {
@@ -362,19 +360,37 @@ fn append_in(
         );
     }
     let room = room.map(mimi_core::uri::canonical);
-    let depth: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM events WHERE user_uri = ?1 AND kind = ?2",
-        params![user, kind_str(kind)],
-        |r| r.get(0),
-    )?;
-    let wanted = i64::try_from(rows.len()).unwrap_or(i64::MAX);
-    if depth.saturating_add(wanted) > kind_cap(kind) {
-        return Err(QueueRefused(format!(
-            "events full for recipient (cap {} {})",
-            kind_cap(kind),
-            kind_str(kind)
-        ))
-        .into());
+    // Rows of one append are of one kind: a room's Commits and proposals are bounded per user and room, anything else per
+    // user.
+    let handshake = rows.iter().any(|row| row.acceptance.carried.is_handshake());
+    if handshake {
+        let waiting = tx.query_row(
+            &format!(
+                "SELECT {} FROM events WHERE user_uri = ?1 AND kind = ?2 AND handshake = 1 AND room IS ?3",
+                super::Waiting::COLUMNS
+            ),
+            params![user, kind_str(kind), room],
+            super::Waiting::read,
+        )?;
+        let items: Vec<&[u8]> = rows.iter().filter_map(|row| row.bytes).collect();
+        if !waiting.takes_handshakes(&items) {
+            return Err(super::handshakes_full().into());
+        }
+    } else {
+        let depth: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM events WHERE user_uri = ?1 AND kind = ?2 AND handshake = 0",
+            params![user, kind_str(kind)],
+            |r| r.get(0),
+        )?;
+        let wanted = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+        if depth.saturating_add(wanted) > kind_cap(kind) {
+            return Err(QueueRefused(format!(
+                "events full for recipient (cap {} {})",
+                kind_cap(kind),
+                kind_str(kind)
+            ))
+            .into());
+        }
     }
     let mut seq: i64 = tx.query_row("SELECT last_seq FROM event_cursor WHERE id = 1", [], |r| {
         r.get(0)
@@ -385,8 +401,8 @@ fn append_in(
             .ok_or_else(|| anyhow::anyhow!("event sequence exhausted"))?;
         tx.execute(
             "INSERT INTO events \
-             (seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option, accepted_ms, frank) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             (seq, kind, user_uri, room, bytes, consent_json, ts, ratchet_tree_option, accepted_ms, frank, handshake) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 seq,
                 kind_str(kind),
@@ -397,7 +413,8 @@ fn append_in(
                 i64::try_from(now_unix).unwrap_or(i64::MAX),
                 row.ratchet_tree_option,
                 accepted_ms_to_sql(row.acceptance.accepted_ms),
-                row.acceptance.frank
+                row.acceptance.frank,
+                i64::from(handshake)
             ],
         )?;
     }

@@ -8,8 +8,12 @@ use crate::store::{QueueKind, QueuedItem};
 use crate::Provider;
 
 /// The most items one inbox read returns from each queue.
-// LIMIT-REASON: wire-cost: one answer stays a few megabytes at most (256 items at the store's per-item bound)
+// LIMIT-REASON: wire-cost: one answer is a page; the reader asks again for the rest
 pub const MAX_INBOX_PAGE: usize = 256;
+
+/// The most bytes one inbox read returns from each queue, past its first item.
+// LIMIT-REASON: wire-cost: 256 Commits at their largest would be one answer of 256 MiB
+pub const MAX_INBOX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
 /// The most KeyPackages one publish may carry.
 // LIMIT-REASON: quota: the store keeps a bounded set per user; a larger publish would only evict its own rows
@@ -130,15 +134,13 @@ impl Provider {
         let names = self.queue_names(user)?;
         let names = [names[0].as_str(), names[1].as_str()];
         let limit = limit.clamp(1, MAX_INBOX_PAGE);
-        let mut welcomes =
+        let page = |kind, after| {
             self.store
-                .peek_queue(QueueKind::Welcomes, &names, after_welcome, limit + 1)?;
-        let mut messages =
-            self.store
-                .peek_queue(QueueKind::Messages, &names, after_message, limit + 1)?;
-        let more = welcomes.len() > limit || messages.len() > limit;
-        welcomes.truncate(limit);
-        messages.truncate(limit);
+                .queue_page(kind, &names, after, limit, MAX_INBOX_PAGE_BYTES)
+        };
+        let (welcomes, more_welcomes) = page(QueueKind::Welcomes, after_welcome)?;
+        let (messages, more_messages) = page(QueueKind::Messages, after_message)?;
+        let more = more_welcomes || more_messages;
         Ok(InboxPage {
             welcomes,
             messages,

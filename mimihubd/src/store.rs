@@ -310,6 +310,13 @@ fn expired_before(now_unix: u64) -> i64 {
     i64::try_from(now_unix.saturating_sub(PROPOSAL_TTL_SECS)).unwrap_or(i64::MAX)
 }
 
+/// The refusal of a Commit or a proposal past what one user may have waiting from one room.
+pub(crate) fn handshakes_full() -> QueueRefused {
+    QueueRefused(format!(
+        "as many Commits and proposals wait for this recipient from this room as it may have ({MAX_QUEUE_HANDSHAKES}, {MAX_QUEUE_HANDSHAKE_BYTES} bytes)"
+    ))
+}
+
 /// The store refused to queue an item for a recipient: the queue is full, or the item or recipient is out of bounds.
 /// A fan-out skips that recipient and goes on; any other store error is not this.
 #[derive(Debug, thiserror::Error)]
@@ -318,7 +325,76 @@ pub struct QueueRefused(pub String);
 
 // Store-and-forward bounds (anti-DoS; ephemeral relay state). A recipient cannot queue more than
 // these, and items expire - the provider is a delivery service, not durable storage.
-pub const MAX_ITEM_BYTES: usize = 64 * 1024; // per welcome/message
+/// The largest application message: at the submit door and in a queue.
+pub const MAX_ITEM_BYTES: usize = 64 * 1024;
+/// The largest handshake message, a Commit, a Welcome or a proposal: at the update door and in every local queue. It is
+/// one bound, so that what the door takes no queue refuses for its size: a Commit the room took and a member never gets
+/// leaves that member behind for good.
+// LIMIT-REASON: input: a peer sends these; a room's largest Commit and Welcome are a few hundred kilobytes
+pub const MAX_HANDSHAKE_BYTES: usize = 1024 * 1024;
+
+/// What a room message is to a member who misses it: an application message is one message less, a handshake message (a
+/// Commit or a proposal) leaves the member unable to follow the room. They are bounded and counted apart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Carried {
+    #[default]
+    Application,
+    Handshake,
+}
+
+impl Carried {
+    /// The largest message of this kind a queue takes.
+    pub(crate) fn max_bytes(self) -> usize {
+        match self {
+            Self::Application => MAX_ITEM_BYTES,
+            Self::Handshake => MAX_HANDSHAKE_BYTES,
+        }
+    }
+
+    pub(crate) fn is_handshake(self) -> bool {
+        self == Self::Handshake
+    }
+}
+
+/// What already waits for a user, as the bound for one more reads it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Waiting {
+    pub(crate) items: i64,
+    pub(crate) bytes: i64,
+}
+
+impl Waiting {
+    /// `SELECT` columns that fill it, over a table with a `bytes` column.
+    pub(crate) const COLUMNS: &'static str = "COUNT(*), COALESCE(SUM(LENGTH(bytes)), 0)";
+
+    pub(crate) fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            items: row.get(0)?,
+            bytes: row.get(1)?,
+        })
+    }
+
+    /// Whether handshake messages `items` still fit beside what waits for one user from one room.
+    pub(crate) fn takes_handshakes(self, items: &[&[u8]]) -> bool {
+        let bytes: usize = items.iter().map(|bytes| bytes.len()).sum();
+        let count = i64::try_from(items.len()).unwrap_or(i64::MAX);
+        let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+        self.items.saturating_add(count) <= MAX_QUEUE_HANDSHAKES
+            && self.bytes.saturating_add(bytes) <= MAX_QUEUE_HANDSHAKE_BYTES
+    }
+}
+
+/// `items` are each within `max` bytes and not empty, or the refusal.
+pub(crate) fn within_bounds(items: &[&[u8]], max: usize) -> Result<(), QueueRefused> {
+    if items
+        .iter()
+        .any(|bytes| bytes.is_empty() || bytes.len() > max)
+    {
+        return Err(QueueRefused(format!("item must be 1..={max} bytes")));
+    }
+    Ok(())
+}
+
 /// The two per-recipient queues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueKind {
@@ -361,6 +437,8 @@ pub struct HubAcceptance<'a> {
     pub accepted_ms: Option<u64>,
     /// The encoded `Frank` the accepting hub sent with an application message.
     pub frank: Option<&'a [u8]>,
+    /// Which bounds the message is held to.
+    pub carried: Carried,
 }
 
 /// `accepted_ms` as stored. A FanoutMessage timestamp is any u64; SQLite keeps an i64, so the bits are kept as they
@@ -377,7 +455,14 @@ pub(crate) fn accepted_ms_from_sql(ms: Option<i64>) -> Option<u64> {
 }
 
 pub const MAX_QUEUE_WELCOMES: i64 = 32; // pending welcomes per recipient
-pub const MAX_QUEUE_MESSAGES: i64 = 256; // pending messages per recipient
+pub const MAX_QUEUE_MESSAGES: i64 = 256; // pending application messages per recipient
+/// Commits and proposals waiting for one user from one room. They are counted apart from application messages, so a room
+/// that chats never costs a member a Commit, and per room, so one room never costs a member another room's.
+// LIMIT-REASON: input: a room's hub sends these for a user who is away; past it the user is told what was missed
+pub const MAX_QUEUE_HANDSHAKES: i64 = 1024;
+/// The bytes of those, which bound what one room can make this hub keep for one user.
+// LIMIT-REASON: input: 1,024 Commits at their largest would be a gigabyte for each user and room
+pub const MAX_QUEUE_HANDSHAKE_BYTES: i64 = 16 * 1024 * 1024;
 pub const RECIPIENT_MAX_LEN: usize = 256; // routing-key length bound
                                           // Room/participant bounds (the hub's membership state; anti-DoS, bounded like the queues).
 pub const MAX_ROOMS: i64 = 1024;
@@ -545,7 +630,12 @@ impl SqliteStore {
         for table in ["messages", "events"] {
             add_column(&tx, table, "accepted_ms", "INTEGER")?;
             add_column(&tx, table, "frank", "BLOB")?;
+            // Whether the row is a Commit or a proposal, which are bounded per room. Rows queued before it count as
+            // application messages, as every message did then.
+            add_column(&tx, table, "handshake", "INTEGER NOT NULL DEFAULT 0")?;
         }
+        // messages gained `room`, which its Commits and proposals are counted by.
+        add_column(&tx, "messages", "room", "TEXT")?;
         tx.commit()?;
         let report = crate::store_canonical::canonicalize_stored_uris(&conn)?;
         if report.rewritten > 0 || !report.left.is_empty() {
@@ -1505,8 +1595,9 @@ impl SqliteStore {
     }
 
     /// Queue `items` for `recipient`, all or none: when the queue has no room for every one of them, or one is out of
-    /// bounds, nothing is queued and the refusal is a [`QueueRefused`]. Any other error is the store's own. `room` is
-    /// written only to the welcomes table, the one that has the column; `acceptance` only to the messages table.
+    /// bounds, nothing is queued and the refusal is a [`QueueRefused`]. Any other error is the store's own.
+    /// `acceptance` is written only to the messages table; what it says of a message being a Commit or a proposal
+    /// ([`Carried`]) decides its bounds and what it is counted with.
     #[allow(clippy::too_many_arguments)]
     fn enqueue_all(
         &self,
@@ -1538,8 +1629,6 @@ impl SqliteStore {
                 now_unix,
             );
         }
-        // Only the welcomes table keeps a room; a message's room reaches only the event stream.
-        let room = if table == "welcomes" { room } else { None };
         let recipient = mimi_core::uri::canonical(recipient);
         let recipient = recipient.as_str();
         if recipient.is_empty() || recipient.len() > RECIPIENT_MAX_LEN {
@@ -1547,22 +1636,44 @@ impl SqliteStore {
                 QueueRefused(format!("recipient must be 1..={RECIPIENT_MAX_LEN} bytes")).into(),
             );
         }
-        if items
-            .iter()
-            .any(|bytes| bytes.is_empty() || bytes.len() > MAX_ITEM_BYTES)
-        {
-            return Err(QueueRefused(format!("item must be 1..={MAX_ITEM_BYTES} bytes")).into());
-        }
+        let handshake = table == "messages" && acceptance.carried.is_handshake();
+        let max = if table == "welcomes" {
+            MAX_HANDSHAKE_BYTES
+        } else {
+            acceptance.carried.max_bytes()
+        };
+        within_bounds(items, max)?;
         self.atomically(|| -> anyhow::Result<()> {
             let tx = &self.conn;
-            let depth: i64 = tx.query_row(
-                &format!("SELECT COUNT(*) FROM {table} WHERE recipient = ?1"),
-                params![recipient],
-                |r| r.get(0),
-            )?;
-            let wanted = i64::try_from(items.len()).unwrap_or(i64::MAX);
-            if depth.saturating_add(wanted) > cap {
-                return Err(QueueRefused(format!("queue full for recipient (cap {cap})")).into());
+            if handshake {
+                let waiting = tx.query_row(
+                    &format!(
+                        "SELECT {} FROM messages WHERE recipient = ?1 AND handshake = 1 AND room IS ?2",
+                        Waiting::COLUMNS
+                    ),
+                    params![recipient, room],
+                    Waiting::read,
+                )?;
+                if !waiting.takes_handshakes(items) {
+                    return Err(handshakes_full().into());
+                }
+            } else {
+                let counted = if table == "messages" {
+                    " AND handshake = 0"
+                } else {
+                    ""
+                };
+                let depth: i64 = tx.query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE recipient = ?1{counted}"),
+                    params![recipient],
+                    |r| r.get(0),
+                )?;
+                let wanted = i64::try_from(items.len()).unwrap_or(i64::MAX);
+                if depth.saturating_add(wanted) > cap {
+                    return Err(
+                        QueueRefused(format!("queue full for recipient (cap {cap})")).into(),
+                    );
+                }
             }
             for bytes in items {
                 if table == "welcomes" {
@@ -1574,14 +1685,17 @@ impl SqliteStore {
                 } else {
                     tx.execute(
                         &format!(
-                            "INSERT INTO {table} (recipient, bytes, ts, accepted_ms, frank) VALUES (?1, ?2, ?3, ?4, ?5)"
+                            "INSERT INTO {table} (recipient, bytes, ts, accepted_ms, frank, handshake, room) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
                         ),
                         params![
                             recipient,
                             bytes,
                             now_unix as i64,
                             accepted_ms_to_sql(acceptance.accepted_ms),
-                            acceptance.frank
+                            acceptance.frank,
+                            i64::from(handshake),
+                            room
                         ],
                     )?;
                 }
@@ -1609,8 +1723,8 @@ impl SqliteStore {
         Ok(row)
     }
 
-    /// The oldest items queued for any of `recipients` after `after` (by id), at most `limit`, without removing them.
-    /// The client lane reads this way and removes what it has handled with [`Self::ack_queue`].
+    /// The first items of [`Self::queue_page`], however large.
+    #[cfg(test)]
     pub fn peek_queue(
         &self,
         kind: QueueKind,
@@ -1618,12 +1732,30 @@ impl SqliteStore {
         after: i64,
         limit: usize,
     ) -> anyhow::Result<Vec<QueuedItem>> {
+        Ok(self
+            .queue_page(kind, recipients, after, limit, usize::MAX)?
+            .0)
+    }
+
+    /// The oldest items queued for any of `recipients` after `after` (by id), without removing them, and whether more
+    /// wait behind them: at most `limit` items, and none past `max_bytes` of them together but the first. The client lane
+    /// reads this way and removes what it has handled with [`Self::ack_queue`].
+    pub fn queue_page(
+        &self,
+        kind: QueueKind,
+        recipients: &[&str],
+        after: i64,
+        limit: usize,
+        max_bytes: usize,
+    ) -> anyhow::Result<(Vec<QueuedItem>, bool)> {
         let table = kind.table();
         let names: Vec<String> = recipients
             .iter()
             .map(|r| mimi_core::uri::canonical(r))
             .collect();
-        let mut out = Vec::new();
+        let mut out: Vec<QueuedItem> = Vec::new();
+        let mut held = 0usize;
+        let mut more = false;
         // Only the welcomes table has a room and a tree option, and only the messages table what the room's hub said.
         let (room, tree, accepted, frank) = match kind {
             QueueKind::Welcomes => ("room", "ratchet_tree_option", "NULL", "NULL"),
@@ -1640,7 +1772,7 @@ impl SqliteStore {
                 first,
                 second,
                 after,
-                i64::try_from(limit).unwrap_or(i64::MAX)
+                i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)
             ],
             |r| {
                 Ok(QueuedItem {
@@ -1655,9 +1787,16 @@ impl SqliteStore {
             },
         )?;
         for row in rows {
-            out.push(row?);
+            let item = row?;
+            let bytes = item.bytes.len() + item.ratchet_tree_option.as_ref().map_or(0, Vec::len);
+            held = held.saturating_add(bytes);
+            if out.len() == limit || (!out.is_empty() && held > max_bytes) {
+                more = true;
+                break;
+            }
+            out.push(item);
         }
-        Ok(out)
+        Ok((out, more))
     }
 
     /// Remove the items queued for any of `recipients` with an id up to `up_to`; returns how many went.
@@ -1768,7 +1907,7 @@ impl SqliteStore {
     }
 
     /// Queue several messages of `room` for `recipient` in order, all or none (see [`Self::enqueue_all`]). The room
-    /// reaches the event stream; a per-user message queue does not keep it.
+    /// reaches the event stream; a per-user message queue counts by it and does not hand it out.
     pub fn enqueue_messages(
         &self,
         recipient: &str,

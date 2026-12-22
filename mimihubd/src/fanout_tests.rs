@@ -5,7 +5,7 @@ use mimi_core::protocol_wire::FanoutMessage;
 use openmls::prelude::tls_codec::Serialize as _;
 
 use crate::mls_fixtures::Member;
-use crate::store::ParticipantRow;
+use crate::store::{Carried, HubAcceptance, ParticipantRow, MAX_QUEUE_HANDSHAKES};
 use crate::Provider;
 
 const ROOM: &str = "mimi://hub.example/r/room";
@@ -322,11 +322,17 @@ fn a_full_local_queue_does_not_stop_the_others() {
 fn a_member_gets_a_whole_bundle_or_none_of_it() {
     let erin = "mimi://hub.example/u/erin";
     let p = hub_with(&[ALICE, DAVE, erin]);
-    for n in 0..crate::store::MAX_QUEUE_MESSAGES - 1 {
-        p.store
-            .enqueue_message(DAVE, format!("old-{n}").as_bytes(), 1)
-            .unwrap();
-    }
+    let old: Vec<Vec<u8>> = (0..MAX_QUEUE_HANDSHAKES - 1)
+        .map(|n| format!("old-{n}").into_bytes())
+        .collect();
+    let old: Vec<&[u8]> = old.iter().map(Vec::as_slice).collect();
+    let handshake = HubAcceptance {
+        carried: Carried::Handshake,
+        ..HubAcceptance::default()
+    };
+    p.store
+        .enqueue_accepted_messages(DAVE, Some(ROOM), &old, handshake, 1)
+        .unwrap();
     let report = p
         .fan_out_proposals(ROOM, b"proposal", &[b"more".to_vec()], 2)
         .unwrap();
@@ -337,7 +343,7 @@ fn a_member_gets_a_whole_bundle_or_none_of_it() {
     }
     assert_eq!(
         i64::try_from(daves.len()).unwrap(),
-        crate::store::MAX_QUEUE_MESSAGES - 1,
+        MAX_QUEUE_HANDSHAKES - 1,
         "PLANT-FANOUT-BUNDLE: Dave holds part of the bundle"
     );
     assert!(daves.iter().all(|item| item.starts_with(b"old-")));

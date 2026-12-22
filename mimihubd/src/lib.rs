@@ -157,8 +157,8 @@ pub enum UpdateRefusal {
     /// provider from accepting".
     Policy(&'static str),
     /// A peer that may leave the room asked for more than the hub holds for one room's next Commit. Answered
-    /// `notAllowed` with these words; only a provider of the room's participants reaches it, so it says nothing about
-    /// whether a room exists.
+    /// `notAllowed` with these words; only a provider of the room's participants reaches it, or a request too large for
+    /// any room, so it says nothing about whether a room exists.
     Limit(&'static str),
     /// The store failed. This is the hub's own fault, not a verdict on the request.
     Store,
@@ -2063,6 +2063,19 @@ impl Provider {
                 let welcome = welcome
                     .as_deref()
                     .map(|welcome| (welcome, ratchet_tree_option.as_slice()));
+                // The size every local queue takes (`store::MAX_HANDSHAKE_BYTES`), asked before anything is written.
+                if proposal_or_commit.len() > store::MAX_HANDSHAKE_BYTES {
+                    return Err(UpdateRefusal::Limit(
+                        "the commit is larger than this hub hands out",
+                    ));
+                }
+                if welcome.is_some_and(|(bare, _)| {
+                    bare.len() + fanout::WELCOME_ENVELOPE_BYTES > store::MAX_HANDSHAKE_BYTES
+                }) {
+                    return Err(UpdateRefusal::Limit(
+                        "the welcome is larger than this hub hands out",
+                    ));
+                }
                 if welcome.is_some_and(|(bare, tree)| !fanout::welcome_is_read(bare, tree)) {
                     return Err(UpdateRefusal::Invalid(
                         "the bundle's Welcome is not one this hub can read",
@@ -2369,6 +2382,12 @@ impl Provider {
 
 #[cfg(test)]
 mod participant_order_tests;
+
+#[cfg(test)]
+mod update_fixtures;
+
+#[cfg(test)]
+mod handshake_bounds_tests;
 
 #[cfg(test)]
 mod one_write_tests;

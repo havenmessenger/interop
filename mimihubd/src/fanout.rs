@@ -26,7 +26,7 @@ use std::sync::Arc;
 use mimi_core::protocol_wire::FanoutMessage;
 use tokio::sync::Notify;
 
-use crate::store::{HubAcceptance, ParticipantRow, QueueRefused};
+use crate::store::{Carried, HubAcceptance, ParticipantRow, QueueRefused};
 use crate::Provider;
 
 /// What one fan-out queued: the providers it went to, the local members it was queued for, the local members whose
@@ -41,6 +41,9 @@ pub struct FanoutReport {
     pub timestamp: u64,
     pub frank: Option<mimi_core::protocol_wire::Frank>,
 }
+
+/// What wrapping a bundle's bare Welcome as an MLSMessage adds to it: the version and the wire format.
+pub(crate) const WELCOME_ENVELOPE_BYTES: usize = 4;
 
 /// Whether the hub can hand out a bundle's Welcome: it reads which KeyPackages the Welcome is for.
 pub(crate) fn welcome_is_read(bare_welcome: &[u8], ratchet_tree_option: &[u8]) -> bool {
@@ -153,6 +156,7 @@ impl Provider {
             HubAcceptance {
                 accepted_ms: Some(timestamp),
                 frank: None,
+                carried: Carried::Handshake,
             },
             now_unix,
         )?;
@@ -271,6 +275,7 @@ impl Provider {
             HubAcceptance {
                 accepted_ms: Some(timestamp),
                 frank: None,
+                carried: Carried::Handshake,
             },
             now_unix,
         )?;
@@ -338,6 +343,7 @@ impl Provider {
             HubAcceptance {
                 accepted_ms: Some(timestamp),
                 frank: encoded.as_deref(),
+                carried: Carried::Application,
             },
             now_unix,
         )?;
