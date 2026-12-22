@@ -1,6 +1,5 @@
-//! A room's seed is stored all or nothing: a store failure at the last of its writes that can fail it (the room
-//! metadata; the kept GroupInfo after it only logs its own failure) leaves every table as it was, so the hub never
-//! tracks a room whose policy, list or metadata did not make it.
+//! A room's seed is stored all or nothing: a store failure at a late one of its writes (the room metadata) leaves every
+//! table as it was, so the hub never tracks a room whose policy, list or metadata did not make it.
 
 use std::collections::BTreeMap;
 
@@ -29,7 +28,7 @@ fn counts(db: &rusqlite::Connection) -> BTreeMap<String, i64> {
         .collect()
 }
 
-/// The seed fails at its last write (the room metadata, refused by a trigger) and leaves nothing: the room is not
+/// The seed fails at a late write (the room metadata, refused by a trigger) and leaves nothing: the room is not
 /// tracked and no table gained a row. With the trigger gone the same seed is taken, so the failure was the trigger.
 /// Revert check: run the seed's writes outside one group, and the group and tracking record stay behind.
 #[test]

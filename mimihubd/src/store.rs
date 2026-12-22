@@ -691,37 +691,38 @@ impl SqliteStore {
     ) -> anyhow::Result<()> {
         let username = mimi_core::uri::canonical(username);
         let username = username.as_str();
-        let tx = self.conn.unchecked_transaction()?;
-        if last_resort {
+        self.atomically(|| -> anyhow::Result<()> {
+            let tx = &self.conn;
+            if last_resort {
+                tx.execute(
+                    "DELETE FROM keypackages WHERE username = ?1 AND last_resort = 1",
+                    params![username],
+                )?;
+            }
             tx.execute(
-                "DELETE FROM keypackages WHERE username = ?1 AND last_resort = 1",
-                params![username],
+                "INSERT INTO keypackages (username, kp_bytes, not_after, last_resort, client) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    username,
+                    kp_bytes,
+                    not_after as i64,
+                    i64::from(last_resort),
+                    client.unwrap_or("")
+                ],
             )?;
-        }
-        tx.execute(
-            "INSERT INTO keypackages (username, kp_bytes, not_after, last_resort, client) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                username,
-                kp_bytes,
-                not_after as i64,
-                i64::from(last_resort),
-                client.unwrap_or("")
-            ],
-        )?;
-        // L1: cap the per-user backlog - a user who publishes KeyPackages that are never claimed
-        // (or a hostile caller flooding one username) must not grow this table without bound. Evict
-        // the oldest one-time rows past MAX_KEYPACKAGES_PER_USER, counting the last-resort one, which is never
-        // evicted (claim order is oldest-first via claim_key_package's own ORDER BY id, so this doesn't starve
-        // live claims).
-        tx.execute(
-            "DELETE FROM keypackages WHERE username = ?1 AND last_resort = 0 AND id NOT IN (
-                 SELECT id FROM keypackages WHERE username = ?1 AND last_resort = 0 ORDER BY id DESC
-                 LIMIT ?2 - (SELECT COUNT(*) FROM keypackages WHERE username = ?1 AND last_resort = 1)
-             )",
-            params![username, MAX_KEYPACKAGES_PER_USER],
-        )?;
-        tx.commit()?;
-        Ok(())
+            // L1: cap the per-user backlog - a user who publishes KeyPackages that are never claimed
+            // (or a hostile caller flooding one username) must not grow this table without bound. Evict
+            // the oldest one-time rows past MAX_KEYPACKAGES_PER_USER, counting the last-resort one, which is never
+            // evicted (claim order is oldest-first via claim_key_package's own ORDER BY id, so this doesn't starve
+            // live claims).
+            tx.execute(
+                "DELETE FROM keypackages WHERE username = ?1 AND last_resort = 0 AND id NOT IN (
+                     SELECT id FROM keypackages WHERE username = ?1 AND last_resort = 0 ORDER BY id DESC
+                     LIMIT ?2 - (SELECT COUNT(*) FROM keypackages WHERE username = ?1 AND last_resort = 1)
+                 )",
+                params![username, MAX_KEYPACKAGES_PER_USER],
+            )?;
+            Ok(())
+        })?
     }
 
     /// How many unexpired one-time KeyPackages `username` has, and whether it has a last-resort one.
@@ -1552,40 +1553,41 @@ impl SqliteStore {
         {
             return Err(QueueRefused(format!("item must be 1..={MAX_ITEM_BYTES} bytes")).into());
         }
-        let tx = self.conn.unchecked_transaction()?;
-        let depth: i64 = tx.query_row(
-            &format!("SELECT COUNT(*) FROM {table} WHERE recipient = ?1"),
-            params![recipient],
-            |r| r.get(0),
-        )?;
-        let wanted = i64::try_from(items.len()).unwrap_or(i64::MAX);
-        if depth.saturating_add(wanted) > cap {
-            return Err(QueueRefused(format!("queue full for recipient (cap {cap})")).into());
-        }
-        for bytes in items {
-            if table == "welcomes" {
-                tx.execute(
-                    "INSERT INTO welcomes (recipient, bytes, ts, room, ratchet_tree_option) \
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![recipient, bytes, now_unix as i64, room, ratchet_tree_option],
-                )?;
-            } else {
-                tx.execute(
-                    &format!(
-                        "INSERT INTO {table} (recipient, bytes, ts, accepted_ms, frank) VALUES (?1, ?2, ?3, ?4, ?5)"
-                    ),
-                    params![
-                        recipient,
-                        bytes,
-                        now_unix as i64,
-                        accepted_ms_to_sql(acceptance.accepted_ms),
-                        acceptance.frank
-                    ],
-                )?;
+        self.atomically(|| -> anyhow::Result<()> {
+            let tx = &self.conn;
+            let depth: i64 = tx.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE recipient = ?1"),
+                params![recipient],
+                |r| r.get(0),
+            )?;
+            let wanted = i64::try_from(items.len()).unwrap_or(i64::MAX);
+            if depth.saturating_add(wanted) > cap {
+                return Err(QueueRefused(format!("queue full for recipient (cap {cap})")).into());
             }
-        }
-        tx.commit()?;
-        Ok(())
+            for bytes in items {
+                if table == "welcomes" {
+                    tx.execute(
+                        "INSERT INTO welcomes (recipient, bytes, ts, room, ratchet_tree_option) \
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![recipient, bytes, now_unix as i64, room, ratchet_tree_option],
+                    )?;
+                } else {
+                    tx.execute(
+                        &format!(
+                            "INSERT INTO {table} (recipient, bytes, ts, accepted_ms, frank) VALUES (?1, ?2, ?3, ?4, ?5)"
+                        ),
+                        params![
+                            recipient,
+                            bytes,
+                            now_unix as i64,
+                            accepted_ms_to_sql(acceptance.accepted_ms),
+                            acceptance.frank
+                        ],
+                    )?;
+                }
+            }
+            Ok(())
+        })?
     }
 
     /// Fetch+delete the oldest queued item for `recipient` (deliver-once, FIFO). None when empty.
@@ -1983,35 +1985,36 @@ impl SqliteStore {
     ) -> anyhow::Result<()> {
         let room_uri = mimi_core::uri::canonical(room_uri);
         let room_uri = room_uri.as_str();
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "DELETE FROM pending_proposals WHERE room_uri = ?1 AND (epoch <> ?2 OR ts < ?3)",
-            params![room_uri, epoch as i64, expired_before(now_unix)],
-        )?;
-        for (reference, message) in proposals {
+        self.atomically(|| -> anyhow::Result<()> {
+            let tx = &self.conn;
             tx.execute(
-                "INSERT OR IGNORE INTO pending_proposals (room_uri, epoch, reference, message, ts) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![room_uri, epoch as i64, reference, message, now_unix as i64],
+                "DELETE FROM pending_proposals WHERE room_uri = ?1 AND (epoch <> ?2 OR ts < ?3)",
+                params![room_uri, epoch as i64, expired_before(now_unix)],
             )?;
-        }
-        let (held, bytes): (i64, i64) = tx.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(LENGTH(message)), 0) FROM pending_proposals WHERE room_uri = ?1",
-            params![room_uri],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        if held > MAX_PENDING_PROPOSALS_PER_ROOM {
-            anyhow::bail!(
-                "pending proposal cap reached for room ({MAX_PENDING_PROPOSALS_PER_ROOM})"
-            );
-        }
-        if bytes > MAX_HELD_PROPOSAL_BYTES_PER_ROOM {
-            anyhow::bail!(
-                "pending proposal byte cap reached for room ({MAX_HELD_PROPOSAL_BYTES_PER_ROOM})"
-            );
-        }
-        tx.commit()?;
-        Ok(())
+            for (reference, message) in proposals {
+                tx.execute(
+                    "INSERT OR IGNORE INTO pending_proposals (room_uri, epoch, reference, message, ts) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![room_uri, epoch as i64, reference, message, now_unix as i64],
+                )?;
+            }
+            let (held, bytes): (i64, i64) = tx.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(message)), 0) FROM pending_proposals WHERE room_uri = ?1",
+                params![room_uri],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if held > MAX_PENDING_PROPOSALS_PER_ROOM {
+                anyhow::bail!(
+                    "pending proposal cap reached for room ({MAX_PENDING_PROPOSALS_PER_ROOM})"
+                );
+            }
+            if bytes > MAX_HELD_PROPOSAL_BYTES_PER_ROOM {
+                anyhow::bail!(
+                    "pending proposal byte cap reached for room ({MAX_HELD_PROPOSAL_BYTES_PER_ROOM})"
+                );
+            }
+            Ok(())
+        })?
     }
 
     /// The proposals held for the room's next Commit at `epoch` and not expired at `now_unix`, each its `ProposalRef` and
@@ -2042,19 +2045,20 @@ impl SqliteStore {
     pub fn commit_accepted_at(&self, room_uri: &str, epoch: u64) -> anyhow::Result<()> {
         let room_uri = mimi_core::uri::canonical(room_uri);
         let room_uri = room_uri.as_str();
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "DELETE FROM pending_proposals WHERE room_uri = ?1 AND epoch <= ?2",
-            params![room_uri, epoch as i64],
-        )?;
-        let next = i64::try_from(epoch.saturating_add(1)).unwrap_or(i64::MAX);
-        tx.execute(
-            "INSERT INTO room_epoch (room_uri, epoch) VALUES (?1, ?2) \
-             ON CONFLICT(room_uri) DO UPDATE SET epoch = MAX(epoch, excluded.epoch)",
-            params![room_uri, next],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.atomically(|| -> anyhow::Result<()> {
+            let tx = &self.conn;
+            tx.execute(
+                "DELETE FROM pending_proposals WHERE room_uri = ?1 AND epoch <= ?2",
+                params![room_uri, epoch as i64],
+            )?;
+            let next = i64::try_from(epoch.saturating_add(1)).unwrap_or(i64::MAX);
+            tx.execute(
+                "INSERT INTO room_epoch (room_uri, epoch) VALUES (?1, ?2) \
+                 ON CONFLICT(room_uri) DO UPDATE SET epoch = MAX(epoch, excluded.epoch)",
+                params![room_uri, next],
+            )?;
+            Ok(())
+        })?
     }
 
     /// The epoch the room's next Commit is sent in, as the hub last learned it from a Commit it accepted; `None` before

@@ -12,7 +12,8 @@
 //!
 //! A `notify` whose body was already accepted from the hub is answered 201 and changes nothing (§5.5). So is one whose
 //! FanoutMessage, timestamp aside, was already delivered for the room, as the same message sent again in another body
-//! would be. A membership does not end when a Commit removes the user: this provider keeps neither the room's
+//! would be. That a body was delivered is recorded in the write that queues it, so one this hub stopped at, or whose store
+//! failed, is taken when the room's hub sends it again. A membership does not end when a Commit removes the user: this provider keeps neither the room's
 //! participant list nor its tree, so it cannot tell which user a list index or a leaf is (DIVERGENCES, DIV-5).
 
 use mimi_core::protocol_wire::FanoutMessage;
@@ -73,6 +74,25 @@ impl Provider {
             }
             members
         };
+        self.store.atomically(|| {
+            self.deliver_followed_once(
+                source, room_uri, body, fanout, is_welcome, &members, now_unix,
+            )
+        })?
+    }
+
+    /// The writes of [`Self::deliver_followed`]; the caller runs them as one group.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_followed_once(
+        &self,
+        source: &VerifiedNotifySource,
+        room_uri: &str,
+        body: &[u8],
+        fanout: &FanoutMessage,
+        is_welcome: bool,
+        members: &[String],
+        now_unix: u64,
+    ) -> anyhow::Result<FollowedDelivery> {
         if self.submit_notify(source, body, now_unix)? == NotifyOutcome::DuplicateIgnored {
             return Ok(FollowedDelivery::Duplicate);
         }
@@ -105,7 +125,7 @@ impl Provider {
         };
         // A member whose queue refuses the message is skipped (and logged); the others still get it.
         let (queued, _skipped) =
-            self.queue_for_members(&members, room_uri, &[message], acceptance, now_unix)?;
+            self.queue_for_members(members, room_uri, &[message], acceptance, now_unix)?;
         Ok(FollowedDelivery::Delivered(queued))
     }
 }

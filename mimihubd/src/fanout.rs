@@ -16,8 +16,9 @@
 //!   that franks (`franking.rs`), and with none in any other.
 //!
 //! The sender's provider is not left out: §5.5 does not require the hub to send a client its own message back, and asks
-//! the client and its provider to be ready for one. Fan-out runs after the change is stored and does not undo it: a
-//! failure to queue is logged, and the message was accepted.
+//! the client and its provider to be ready for one. What is handed out is in the same write as the change it follows
+//! ([`Provider::apply_update_request`], [`Provider::accept_application_message`]): a store that fails on one row takes all
+//! of it back, and the sender is told that nothing was taken.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -39,6 +40,12 @@ pub struct FanoutReport {
     pub skipped: Vec<String>,
     pub timestamp: u64,
     pub frank: Option<mimi_core::protocol_wire::Frank>,
+}
+
+/// Whether the hub can hand out a bundle's Welcome: it reads which KeyPackages the Welcome is for.
+pub(crate) fn welcome_is_read(bare_welcome: &[u8], ratchet_tree_option: &[u8]) -> bool {
+    let fanout = FanoutMessage::welcome(0, bare_welcome, ratchet_tree_option);
+    mimi_core::gate::welcome_new_members(&fanout.message_and_tail).is_ok()
 }
 
 impl Provider {

@@ -197,16 +197,22 @@ impl Provider {
         room_uri: &str,
         epoch: u64,
         group_info: Option<&mimi_core::protocol_wire::GroupInfoOption>,
-    ) {
+    ) -> Result<(), UpdateRefusal> {
         let full = group_info
             .filter(|info| {
                 info.representation == mimi_core::protocol_wire::GroupInfoRepresentation::Full
             })
             .map(|info| info.payload.as_slice());
-        let keep = full.filter(|_| self.external_commits_allowed(room_uri).unwrap_or(false));
-        if let Err(error) = self.store.keep_group_info(room_uri, epoch, keep) {
-            eprintln!("[mimihubd] external join: the room's GroupInfo could not be kept: {error}");
-        }
+        let keep = match full {
+            Some(full) => self
+                .external_commits_allowed(room_uri)
+                .map_err(|_| UpdateRefusal::Store)?
+                .then_some(full),
+            None => None,
+        };
+        self.store
+            .keep_group_info(room_uri, epoch, keep)
+            .map_err(|_| UpdateRefusal::Store)
     }
 
     /// Whether `user` may fetch the room's GroupInfo: the room allows external Commits, and the user may join it that way

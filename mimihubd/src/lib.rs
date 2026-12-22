@@ -266,7 +266,7 @@ const POLICY_CHANGE_CAPABILITIES: [(u16, mimi_core::room_policy::Capability, &st
     ),
 ];
 
-/// One line for what a fan-out queued, or why it could not: the change it follows was stored either way.
+/// One line for what a fan-out queued, or why it could not.
 pub(crate) fn log_fanout(what: &str, room_uri: &str, report: anyhow::Result<fanout::FanoutReport>) {
     match report {
         Ok(report) => eprintln!(
@@ -1512,18 +1512,13 @@ impl Provider {
         match (tracked, bundle, seed) {
             (Some(staged), _, _) => {
                 self.merge_tracked_commit(staged)?;
-                self.keep_group_info_after(room_uri, epoch + 1, bundle.map(|(info, _)| info));
-                Ok(())
+                self.keep_group_info_after(room_uri, epoch + 1, bundle.map(|(info, _)| info))
             }
             (None, Some((group_info, _)), Some((seed, _))) => {
-                if let Err(why) = self.write_seed(room_uri, epoch, seed, group_info) {
-                    eprintln!("[mimihubd] {room_uri} stays untracked: {why}");
-                }
-                Ok(())
+                self.write_seed(room_uri, epoch, seed, group_info)
             }
             (None, Some((group_info, ratchet_tree)), None) => {
-                self.seed_room_tree(room_uri, epoch, requester, group_info, ratchet_tree);
-                Ok(())
+                self.seed_from_bundle(room_uri, epoch, requester, group_info, ratchet_tree)
             }
             (None, None, _) => Ok(()),
         }
@@ -2039,8 +2034,12 @@ impl Provider {
     /// `update` (§5.3): the request body is an `UpdateRequest`, which for MLS is a `HandshakeBundle`. A Commit bundle's
     /// commit goes through [`Self::apply_update_commit`]; a bundle of proposals is a member leaving (protocol-07 §3.5)
     /// and goes through [`Self::hold_leave_proposals`]. The Welcome, `GroupInfoOption` and `RatchetTreeOption` of a Commit
-    /// bundle are read and suite-gated by the codec and are neither stored nor relayed. Nothing changes unless the whole
-    /// request is accepted.
+    /// bundle are read and suite-gated by the codec.
+    ///
+    /// What an accepted request changes and what is handed out of it are one write: the room's list, policy, epoch and
+    /// tree, the other providers' outbox rows and the local members' queues. A hub that stops anywhere in it, or whose
+    /// store fails, is where it was before the request, answers [`UpdateRefusal::Store`] if it still can, and takes the
+    /// same request again.
     pub fn apply_update_request<'r>(
         &self,
         room_uri: &str,
@@ -2061,26 +2060,34 @@ impl Provider {
                 group_info_option,
                 ratchet_tree_option,
             } => {
-                let before = self
-                    .store
-                    .list_participant_rows(room_uri)
-                    .map_err(|_| UpdateRefusal::Store)?;
-                self.apply_commit_bundle(
-                    room_uri,
-                    &proposal_or_commit,
-                    Some((&group_info_option, &ratchet_tree_option)),
-                    requester,
-                    now_unix,
-                )?;
                 let welcome = welcome
                     .as_deref()
                     .map(|welcome| (welcome, ratchet_tree_option.as_slice()));
-                log_fanout(
-                    "Commit",
-                    room_uri,
-                    self.fan_out_commit(room_uri, &proposal_or_commit, welcome, &before, now_unix),
-                );
-                Ok(())
+                if welcome.is_some_and(|(bare, tree)| !fanout::welcome_is_read(bare, tree)) {
+                    return Err(UpdateRefusal::Invalid(
+                        "the bundle's Welcome is not one this hub can read",
+                    ));
+                }
+                self.in_one_write("Commit", room_uri, || {
+                    let before = self
+                        .store
+                        .list_participant_rows(room_uri)
+                        .map_err(|_| UpdateRefusal::Store)?;
+                    self.apply_commit_bundle(
+                        room_uri,
+                        &proposal_or_commit,
+                        Some((&group_info_option, &ratchet_tree_option)),
+                        requester,
+                        now_unix,
+                    )?;
+                    Ok(self.fan_out_commit(
+                        room_uri,
+                        &proposal_or_commit,
+                        welcome,
+                        &before,
+                        now_unix,
+                    ))
+                })
             }
             HandshakeBundle::Proposal {
                 proposal_or_commit,
@@ -2090,29 +2097,53 @@ impl Provider {
                 let lone_update = more_proposals.is_empty()
                     && decode_proposal_message(&proposal_or_commit)
                         .is_ok_and(|proposal| matches!(proposal.proposal, ReadProposal::Update(_)));
-                if lone_update {
-                    self.hold_update_proposal(room_uri, requester, &proposal_or_commit, now_unix)?;
-                } else {
-                    self.hold_leave_proposals(
-                        room_uri,
-                        requester,
-                        std::iter::once(&proposal_or_commit).chain(&more_proposals),
-                        now_unix,
-                    )?;
-                }
-                log_fanout(
-                    "held proposals",
-                    room_uri,
-                    self.fan_out_proposals(
+                self.in_one_write("held proposals", room_uri, || {
+                    if lone_update {
+                        self.hold_update_proposal(
+                            room_uri,
+                            requester,
+                            &proposal_or_commit,
+                            now_unix,
+                        )?;
+                    } else {
+                        self.hold_leave_proposals(
+                            room_uri,
+                            requester,
+                            std::iter::once(&proposal_or_commit).chain(&more_proposals),
+                            now_unix,
+                        )?;
+                    }
+                    Ok(self.fan_out_proposals(
                         room_uri,
                         &proposal_or_commit,
                         &more_proposals,
                         now_unix,
-                    ),
-                );
-                Ok(())
+                    ))
+                })
             }
         }
+    }
+
+    /// Run `writes`, a change to `room_uri` and the hand-out of `what` changed it, as one write. A hand-out the store
+    /// fails takes the change back with it.
+    fn in_one_write(
+        &self,
+        what: &str,
+        room_uri: &str,
+        writes: impl FnOnce() -> Result<anyhow::Result<fanout::FanoutReport>, UpdateRefusal>,
+    ) -> Result<(), UpdateRefusal> {
+        let written = self.store.atomically(|| {
+            writes()?.map_err(|error| {
+                eprintln!("[mimihubd] fan-out: {what} for {room_uri} could not be queued, so nothing of it is kept: {error}");
+                UpdateRefusal::Store
+            })
+        });
+        let report = written.map_err(|error| {
+            eprintln!("[mimihubd] {what} for {room_uri} could not be written: {error}");
+            UpdateRefusal::Store
+        })??;
+        log_fanout(what, room_uri, Ok(report));
+        Ok(())
     }
 
     /// Hold a leaving member's proposals for the room's next Commit (protocol-07 §3.5): one participant-list change that
@@ -2338,6 +2369,9 @@ impl Provider {
 
 #[cfg(test)]
 mod participant_order_tests;
+
+#[cfg(test)]
+mod one_write_tests;
 
 #[cfg(test)]
 #[path = "identifier_discovery_tests.rs"]

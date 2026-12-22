@@ -43,9 +43,7 @@ impl Provider {
     /// [`Acceptance::Failed`] when the fan-out fails on a store error, so a sender is never told a message was taken
     /// that was not queued.
     ///
-    /// A store error can come part-way through the fan-out (other providers' outbox rows are queued before local members'
-    /// queues), so a failed message may already have reached some members; a resent copy reaches them again, and MLS drops
-    /// it as a replay.
+    /// The fan-out is one write: a message that failed reached nobody, and the sender sends it again.
     ///
     /// Nothing is kept under the room itself: fan-out queues the message for each other local member and for each other
     /// provider with a participant, and those queues alone bound delivery. A room-keyed copy would have no reader, and
@@ -99,7 +97,12 @@ impl Provider {
                 }
             },
         };
-        let fanout = self.fan_out_application(room_uri, sender, message, frank_with, now_unix);
+        let fanout = self
+            .store
+            .atomically(|| {
+                self.fan_out_application(room_uri, sender, message, frank_with, now_unix)
+            })
+            .and_then(|written| written);
         let outcome = match &fanout {
             Ok(report) => Acceptance::Accepted {
                 accepted_timestamp: report.timestamp,

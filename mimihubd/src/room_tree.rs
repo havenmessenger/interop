@@ -992,8 +992,46 @@ impl Provider {
     }
 
     /// Seed an untracked room's tree from an accepted Commit's bundle, when it carries a Full GroupInfo and a full tree
-    /// and they pass every check in the module doc. `commit_epoch` is the epoch the Commit was sent in. Anything short of
-    /// that leaves the room untracked; the Commit itself is already accepted either way.
+    /// and they pass every check in the module doc. `commit_epoch` is the epoch the Commit was sent in. A bundle short of
+    /// that leaves the room untracked, and its Commit is accepted all the same. A store that fails is another matter: it
+    /// is [`UpdateRefusal::Store`], and the Commit is not accepted either, so a room is never left untracked by a fault
+    /// of this hub.
+    pub(crate) fn seed_from_bundle<'r>(
+        &self,
+        room_uri: &str,
+        commit_epoch: u64,
+        requester: impl Into<crate::requester::Requester<'r>>,
+        group_info: &GroupInfoOption,
+        ratchet_tree_option: &[u8],
+    ) -> Result<(), UpdateRefusal> {
+        let listed: Vec<String> = self
+            .store
+            .list_participant_rows(room_uri)
+            .map_err(|_| UpdateRefusal::Store)?
+            .into_iter()
+            .map(|row| row.member_uri)
+            .collect();
+        match self.verify_seed(
+            room_uri,
+            commit_epoch,
+            requester.into(),
+            group_info,
+            ratchet_tree_option,
+            &listed,
+        ) {
+            Ok(seed) => self.write_seed(room_uri, commit_epoch, seed, group_info),
+            Err(why) => {
+                // `None`: the bundle does not carry what seeding needs, which is nothing to say.
+                if let Some(why) = why {
+                    eprintln!("[mimihubd] {room_uri} stays untracked: {why}");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// [`Self::seed_from_bundle`], for a test that looks at what came of it.
+    #[cfg(test)]
     pub(crate) fn seed_room_tree<'r>(
         &self,
         room_uri: &str,
@@ -1002,44 +1040,13 @@ impl Provider {
         group_info: &GroupInfoOption,
         ratchet_tree_option: &[u8],
     ) {
-        if let Err(Some(why)) = self.try_seed_room_tree(
-            room_uri,
-            commit_epoch,
-            requester.into(),
-            group_info,
-            ratchet_tree_option,
-        ) {
-            eprintln!("[mimihubd] {room_uri} stays untracked: {why}");
-        }
-    }
-
-    /// `Err(None)`: the bundle does not carry what seeding needs (nothing to say); `Err(Some)`: it does, and a check
-    /// refused it.
-    fn try_seed_room_tree(
-        &self,
-        room_uri: &str,
-        commit_epoch: u64,
-        requester: crate::requester::Requester<'_>,
-        group_info: &GroupInfoOption,
-        ratchet_tree_option: &[u8],
-    ) -> Result<(), Option<&'static str>> {
-        let listed: Vec<String> = self
-            .store
-            .list_participant_rows(room_uri)
-            .map_err(|_| Some("the room's participants could not be read"))?
-            .into_iter()
-            .map(|row| row.member_uri)
-            .collect();
-        let seed = self.verify_seed(
+        let _ = self.seed_from_bundle(
             room_uri,
             commit_epoch,
             requester,
             group_info,
             ratchet_tree_option,
-            &listed,
-        )?;
-        self.write_seed(room_uri, commit_epoch, seed, group_info)
-            .map_err(Some)
+        );
     }
 
     /// Check a seeding bundle for `room_uri` against every rule in the module doc without writing anything. `listed` is
@@ -1210,7 +1217,7 @@ impl Provider {
         commit_epoch: u64,
         seed: SeedCandidate,
         group_info: &GroupInfoOption,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), UpdateRefusal> {
         let SeedCandidate {
             tree,
             info,
@@ -1242,7 +1249,11 @@ impl Provider {
                     group_info,
                 )
             })
-            .map_err(|_| "its seed could not be stored")??;
+            .unwrap_or(Err("its seed could not be stored"))
+            .map_err(|why| {
+                eprintln!("[mimihubd] {room_uri} could not be seeded: {why}");
+                UpdateRefusal::Store
+            })?;
         eprintln!(
             "[mimihubd] {room_uri} is tracked from epoch {}, seeded by {provider}",
             commit_epoch + 1
@@ -1317,8 +1328,8 @@ impl Provider {
             None => self.store.clear_room_metadata(room_uri),
         }
         .map_err(|_| "its room metadata could not be stored")?;
-        self.keep_group_info_after(room_uri, commit_epoch + 1, Some(group_info));
-        Ok(())
+        self.keep_group_info_after(room_uri, commit_epoch + 1, Some(group_info))
+            .map_err(|_| "its GroupInfo could not be kept")
     }
 }
 

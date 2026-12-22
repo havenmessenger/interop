@@ -294,25 +294,26 @@ impl SqliteStore {
     /// Acknowledge every event up to `up_to_seq`: they are removed and the cursor moves there. The cursor only moves
     /// forward, and never past the last `seq` written, so an acknowledgement cannot skip an event not yet written.
     pub fn ack_events(&self, up_to_seq: i64) -> anyhow::Result<EventAck> {
-        let tx = self.conn.unchecked_transaction()?;
-        let (last_seq, acked_through): (i64, i64) = tx.query_row(
-            "SELECT last_seq, acked_through FROM event_cursor WHERE id = 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        if up_to_seq > last_seq {
-            return Ok(EventAck::PastEnd { last_seq });
-        }
-        if up_to_seq <= acked_through {
-            return Ok(EventAck::AckedThrough(acked_through));
-        }
-        tx.execute("DELETE FROM events WHERE seq <= ?1", params![up_to_seq])?;
-        tx.execute(
-            "UPDATE event_cursor SET acked_through = ?1 WHERE id = 1",
-            params![up_to_seq],
-        )?;
-        tx.commit()?;
-        Ok(EventAck::AckedThrough(up_to_seq))
+        self.atomically(|| -> anyhow::Result<EventAck> {
+            let tx = &self.conn;
+            let (last_seq, acked_through): (i64, i64) = tx.query_row(
+                "SELECT last_seq, acked_through FROM event_cursor WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if up_to_seq > last_seq {
+                return Ok(EventAck::PastEnd { last_seq });
+            }
+            if up_to_seq <= acked_through {
+                return Ok(EventAck::AckedThrough(acked_through));
+            }
+            tx.execute("DELETE FROM events WHERE seq <= ?1", params![up_to_seq])?;
+            tx.execute(
+                "UPDATE event_cursor SET acked_through = ?1 WHERE id = 1",
+                params![up_to_seq],
+            )?;
+            Ok(EventAck::AckedThrough(up_to_seq))
+        })?
     }
 
     /// How many events are waiting for `user`, of every kind.
