@@ -14,18 +14,33 @@ draft-atwood-mls-didwebvh-credential beside Basic ones. The minor version is for
 see change. mimihubd-api, the client lane as a library, is in a release for the first time, as 0.2.0.
 
 ### Before you upgrade from 0.1.0
-- The daemon is `mimihubd`, not `mimi-hubd`: the binary, the package, its unit, user and paths, and the container image.
-  The entry on the rename, under Changes, has the steps to carry the configuration and the store over.
-- Take a copy of the store with the hub stopped. The store then runs in write-ahead logging: from the first start it is
-  three files, the database with `-wal` and `-shm` beside it, and the first alone is not a whole copy.
-- `MIMI_SERVER_CERT` needs the `clientAuth` extended key usage for requests to other providers, unless `MIMI_CLIENT_CERT`
-  names another certificate.
-- A room this hub keeps no ratchet tree for is refused changes until a Commit brings the tree. `untracked_rooms =
-  "accept"` in the policy keeps the old behaviour, which checks no one.
+A store written by 0.1.0 opens as it is, and every setting of 0.1.0, in the environment or in its file, is still read.
+Queued Welcomes and messages, KeyPackages, consent, enrolled handles, room policies, roles and participants come
+through. The first start rewrites the store once; it needs no step of yours.
+- The daemon is `mimihubd`, not `mimi-hubd`: the binary, the package, its unit, user and paths, and the container
+  image. The entry on the rename, under Changes, has the steps to carry the configuration and the store over.
+- Copy the store first, with the hub stopped: for 0.1.0 that is the one database file. That copy is the way back.
+  0.1.0 starts on a store 0.2.0 has used, but it cannot read a room policy with a newer capability, which every room
+  created on the client lane has by default, and it refuses that room's senders.
+- From the first start of 0.2.0 the store is three files, the database with `-wal` and `-shm` beside it, and they stay
+  after a clean stop. The first alone lacks the latest changes, also while the hub is stopped: copy all three, or let
+  the hub write whole copies (`MIMI_SNAPSHOT_DIR`).
+- What is queued for this provider's own users is read on the client lane (`MIMI_LANE_BIND_ADDR`) or the operator's
+  loopback listener. The peer listener answers 403 for them to every certificate, this provider's own included, so set
+  one of the two up before you upgrade. With 0.1.0's settings alone nothing queued is lost and nothing is handed out.
+  - On the lane a user is their URI, `mimi://<domain>/u/<name>`, and gets what was queued under the URI and under the
+    bare name.
+  - `operator/message` gives only what was queued under the name it is asked for: ask with the bare name and the URI.
+- A room from 0.1.0 has no ratchet tree at the hub. Messages go on in it, but its first Commit, and any change to its
+  participants or policy, is refused (`notAllowed`) until one brings a Full GroupInfo and the full ratchet tree. The
+  group must also carry the policy the hub has for the room: where the operator set it with `roomPolicy` and the group
+  has no `roles_list`, such a Commit is refused with the tree too. `untracked_rooms = "accept"` in the policy file
+  takes changes in every room without a tree as 0.1.0 did, and checks no one.
+- The hub now makes requests to other providers, with `MIMI_SERVER_CERT` as its client certificate unless
+  `MIMI_CLIENT_CERT` names another or the hub signs its requests. A certificate that lists extended key usages needs
+  `clientAuth` among them. The hub starts without it and does not warn; a peer running mimihubd refuses the handshake.
 - Every peer request needs a `From` its proof authenticates, and a peer acts only for users of the domain it proved.
   `GET /mimi/v1/keyMaterial?user=` is gone from the peer listener: a peer asks with the draft's `keyMaterial`.
-- What is queued for this provider's own users is read on the client lane (`MIMI_LANE_BIND_ADDR`) or the operator's
-  loopback listener, and by no peer.
 
 ### API changes (mimi-core)
 - `commit_wire`: `AddedClient::identity` is an `Option`, `UnreadAppData` carries `update`, and `ReadProposal` has
