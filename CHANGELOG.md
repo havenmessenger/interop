@@ -476,6 +476,11 @@ until it is bound), DIV-17 (content-10 against content-09 peers), DIV-18 (two fl
   to `/etc/mimihubd` and `/var/lib/mimi-hubd` to `/var/lib/mimihubd`, rename `mimi-hubd.toml` and `mimi-hubd.env`
   to `mimihubd.*`, update the paths the configuration names, give the files to the `mimihubd` user
   (`/etc/mimihubd` stays `root:mimihubd` 0750), then `systemctl enable --now mimihubd`.
+- Packaging: the container image and the `.deb` bring the system CA roots (`ca-certificates`), which the hub checks
+  other providers' certificates against. The image is built with the features of the released binary, and its startup
+  line names the commit it was built from. The arm64 `.deb` asks for the libc its binary needs, not the build
+  machine's, so it installs on Debian 12 and later. Nothing is published from a tag whose tests fail, the image
+  included.
 - `mimihubd`: `MIMI_OUTBOUND_PROXY` takes credentials, `http://user:secret@host:port`, for a `CONNECT` proxy that
   requires them. They are sent as `Proxy-Authorization: Basic` on each `CONNECT`, and never appear in `Debug`, a
   configuration error or the startup line; an error about the setting no longer quotes its value.
@@ -614,7 +619,7 @@ until it is bound), DIV-17 (content-10 against content-09 peers), DIV-18 (two fl
   `operator/welcome` and `operator/message` for this provider's users; `examples/seed_table.sh` publishes there.
 - mimihubd can export traces and metrics over OTLP/HTTP to an OpenTelemetry collector: per peer provider, how many
   requests each way, with what status or failure and how long they took. Built with the `otlp` feature (off in a source
-  build, on in the release binary and .deb) and on only when `MIMI_OTLP_ENDPOINT` names a collector, which must be
+  build, on in the release binary, .deb and container image) and on only when `MIMI_OTLP_ENDPOINT` names a collector, which must be
   `https` or loopback `http`. A record carries the route template, never a path value, user or room. Besides the
   outbound client, the exporter is the one connection the hub opens, and only to the operator's collector.
 - Every refusal mimihubd answers with an HTTP error status carries an RFC 9457 problem body

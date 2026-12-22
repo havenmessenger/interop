@@ -1,7 +1,7 @@
 # Release packaging for mimihubd: raw binaries + a .deb per architecture attached to a GitHub
-# Release, plus a multi-arch Docker image pushed to ghcr.io. Triggers on a `v*` tag push, or
-# manually (workflow_dispatch) for a dry run against a draft release before relying on it for a
-# real tag.
+# Release, plus a multi-arch Docker image pushed to ghcr.io. Triggers on a `v*` tag push. Run by
+# hand (workflow_dispatch) it tests, builds and checks the same binaries, packages and image and
+# publishes none of them: no release, no uploaded file, no pushed image.
 name: release
 
 on:
@@ -10,9 +10,9 @@ on:
       - "v*"
   workflow_dispatch:
 
+# Each job that publishes asks for the one permission it needs.
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   # The tests run first: nothing is packaged, published or pushed from a tag whose tests fail.
@@ -32,10 +32,19 @@ jobs:
 
   package:
     needs: test
+    # Each architecture is built on a runner of its own kind. cargo-deb reads the package's libc
+    # dependency from the build system's libraries: natively that is the version the binary's
+    # symbols need, while for a cross build it is the runner's own version, which is newer than the
+    # libc of the systems the package is for. The runner's release is named, not `latest`, so the
+    # libc the binary is linked against moves only with a change here.
     strategy:
       matrix:
-        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
-    runs-on: ubuntu-latest
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       # Pinned by commit (the stable-channel branch tip, dtolnay/rust-toolchain has no semver
@@ -49,12 +58,6 @@ jobs:
       - uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
         with:
           key: ${{ matrix.target }}
-      - name: install the aarch64 cross-linker
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
       # The published binary and .deb carry OTLP export (feature `otlp`); it stays off until MIMI_OTLP_ENDPOINT is set.
       - name: build the release binary
         run: cargo build --release -p mimihubd --features otlp --target ${{ matrix.target }}
@@ -71,18 +74,33 @@ jobs:
         run: cargo install cargo-deb --locked
       - name: build the .deb
         run: cargo deb -p mimihubd --features otlp --target ${{ matrix.target }} -o dist/
+      # On the oldest Debian the package is for: its dependencies can be met, the binary runs there, and the system CA
+      # roots for requests to other providers came with it.
+      - name: the .deb installs on Debian 12 and its binary runs
+        run: |
+          dpkg-deb --field dist/*.deb Package Version Architecture Depends
+          docker run --rm -v "$PWD/dist:/dist:ro" debian:bookworm-slim sh -ec '
+            apt-get update -qq
+            apt-get install -y -qq /dist/*.deb
+            mimihubd --version
+            test -s /etc/ssl/certs/ca-certificates.crt'
       - name: checksum the .deb
         run: |
           cd dist
           for f in *.deb; do sha256sum "$f" > "$f.sha256"; done
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name == 'push'
         with:
           name: mimihubd-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
+  # Last, so a release is public only when every part of it was built: the packages are uploaded and the image pushed.
   release:
-    needs: package
+    needs: [package, docker]
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -92,16 +110,18 @@ jobs:
           merge-multiple: true
       # The release notes are the changelog's section for this version, written as the work landed.
       - name: release notes from the changelog
-        if: startsWith(github.ref, 'refs/tags/v')
         run: python3 scripts/changelog_section.py "${GITHUB_REF_NAME}" > release-notes.md
       - uses: softprops/action-gh-release@fe965f7af51af5f2602596916f38a38df2e33de0 # v3.0.2
         with:
           files: dist/*
-          draft: ${{ github.event_name == 'workflow_dispatch' }}
-          body_path: ${{ startsWith(github.ref, 'refs/tags/v') && 'release-notes.md' || '' }}
-          generate_release_notes: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          body_path: release-notes.md
 
+  # After the packages, so no image is pushed for a tag whose tests or packages fail.
   docker:
+    needs: package
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -111,6 +131,7 @@ jobs:
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
       - uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+        if: github.event_name == 'push'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -119,10 +140,24 @@ jobs:
         id: meta
         with:
           images: ghcr.io/havenmessenger/mimihubd
+      # The runner's own architecture first, kept local, so the image is looked at before any of it is pushed. The
+      # multi-arch build below takes these layers from the builder's cache.
+      - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          load: true
+          tags: mimihubd:check
+          build-args: MIMIHUBD_BUILD_COMMIT=${{ github.sha }}
+      - name: the image runs, has the system CA roots and names its commit
+        run: |
+          docker run --rm mimihubd:check --version
+          docker run --rm --entrypoint test mimihubd:check -s /etc/ssl/certs/ca-certificates.crt
+          docker run --rm --entrypoint grep mimihubd:check -q "${GITHUB_SHA::12}" /usr/bin/mimihubd
       - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'workflow_dispatch' }}
+          build-args: MIMIHUBD_BUILD_COMMIT=${{ github.sha }}
+          push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

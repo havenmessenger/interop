@@ -100,8 +100,9 @@ panic = "warn"
 # system account, but a minimal Debian install has no guarantee that package is present, and $auto
 # only covers the BINARY's own linked libraries, never a maintainer SCRIPT's own tool dependency.
 # Without this, postinst dies under `set -e` on a bare install, leaving the package half-configured.
+# `ca-certificates` has the system CA roots the hub checks other providers' certificates against.
 [package.metadata.deb]
-depends = ["$auto", "adduser"]
+depends = ["$auto", "adduser", "ca-certificates"]
 # Replaces the mimi-hubd package, the same daemon: installing this one removes it, which keeps its configuration and
 # state (only a purge deletes them).
 conflicts = "mimi-hubd"
