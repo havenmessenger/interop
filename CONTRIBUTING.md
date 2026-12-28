@@ -21,5 +21,10 @@ protocol behavior are held to the same bar as the spec itself.
    `mls-didwebvh`, each at one exact revision; no stray dependency on Haven's closed crates), a one-way-dependency check, and a tell-scan for internal references that should
    not appear in a public repo.
 
+## How a change lands
+We don't merge pull requests on GitHub. A maintainer rebases an accepted change onto `main`, and it lands once every check
+passes on that exact commit. Your commits keep you as their author, and your sign-off if they have one; their hashes change
+with the rebase. We then close the pull request with a link to the commit on `main`.
+
 ## License
 By contributing you agree your contributions are licensed under [Apache-2.0](LICENSE).
