@@ -275,16 +275,17 @@ fn group_list(group: &MlsGroup) -> Vec<String> {
         .collect()
 }
 
+/// The group the hub keeps for the room.
+fn tracked_group(p: &Provider) -> openmls::group::PublicGroup {
+    let tracking = p.room_tracking(ROOM).unwrap().unwrap();
+    openmls::group::PublicGroup::load(&p.store.groups(), &GroupId::from_slice(&tracking.group_id))
+        .unwrap()
+        .unwrap()
+}
+
 /// The list in the GroupContext of the group the hub keeps for the room.
 fn tracked_list(p: &Provider) -> Vec<String> {
-    let tracking = p.room_tracking(ROOM).unwrap().unwrap();
-    let group = openmls::group::PublicGroup::load(
-        &p.store.groups(),
-        &GroupId::from_slice(&tracking.group_id),
-    )
-    .unwrap()
-    .unwrap();
-    let value = group
+    let value = tracked_group(p)
         .group_context()
         .extensions()
         .app_data_dictionary()

@@ -6,6 +6,11 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+### Fixed
+- mimihubd: a room takes its next Commit when more is held about one device or one user than one Commit can carry. Two
+  devices of a user leaving at once, a leave sent twice, or a device that renewed its leaf and then left stopped every
+  Commit in the room for up to 15 minutes (DIV-10).
+
 ## 0.2.0 - 2026-12-22
 
 Implements draft-ietf-mimi-protocol-07, draft-ietf-mimi-content-10, draft-ietf-mimi-room-policy-04,

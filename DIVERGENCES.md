@@ -449,6 +449,15 @@ on the wire.
   `ProposalRef`s in `invalidProposals`; nothing changes. A held `Remove` joins the Commit's `Remove`s and the held change
   becomes one of its changes, and §7.5 is checked as above, so a committer's own participant-list change beside a held one
   is a second participant-list update and is refused.
+  - **What one Commit cannot carry is not demanded of it.** -07 §3.5 has the next Commit include the proposals the hub
+    holds, and says nothing of several about one leaf or one user, while RFC 9420 §12.2 makes a Commit with two Update or
+    Remove proposals for one leaf invalid and -07 §7.5 lets a Commit touch a user once. The hub demands what RFC 9420
+    §12.2 has a committer prefer: a held `Remove`, and an Update only when its leaf is not removed, by a held proposal or
+    by the Commit itself, and only the last one held for that leaf. A leave of users whose leave is held already, from
+    another of their devices or sent again, is answered `success` and neither held nor fanned out, but for a `Remove` of
+    a leaf no held one names. One that removes a user whose leave is held together with one whose is not is
+    `invalidProposal`. A hub that demands every proposal it holds leaves such a room without a Commit it can take until
+    the proposals expire.
   - **For an untracked room signatures are not verified, and what that costs is bounded by who may ask.** The hub holds
     no group state for it, so it verifies neither a proposal's signature nor its membership tag, as for a Commit (a
     tracked room's proposals are verified against its tree, above). A held proposal that the next

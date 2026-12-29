@@ -90,6 +90,22 @@ fn listed(p: &SharedProvider) -> Vec<String> {
         .collect()
 }
 
+/// How many FanoutMessages wait for the provider at `domain`; each is taken off its queue.
+fn fanned_out_to(p: &SharedProvider, domain: &str) -> usize {
+    let provider = p.lock().unwrap();
+    let mut waiting = 0;
+    loop {
+        let heads = provider.store.due_outbox_heads(u64::MAX, &[]).unwrap();
+        if heads.is_empty() {
+            return waiting;
+        }
+        for row in heads {
+            waiting += usize::from(row.domain == domain);
+            provider.store.remove_outbox_row(row.id).unwrap();
+        }
+    }
+}
+
 pub(super) fn list_change(added: &[&str], removed: &[u32]) -> Vec<u8> {
     encode_participant_list_update(&ParticipantListUpdate {
         added_participants: added
@@ -388,23 +404,14 @@ async fn two_devices_of_one_user_leaving_at_once_leave_in_one_commit() {
         ]
     };
     let first = leave_from(BOB_AT);
+    fanned_out_to(&p, OTHER); // the room's first Commit
     for leave in [&first, &leave_from(SECOND), &first] {
         let answer = post_from(router.clone(), Some(HOME), bundle(leave)).await;
         assert!(is_success(&answer), "{answer:?}");
     }
-    let mut handed_to_alice = 0;
-    while p
-        .lock()
-        .unwrap()
-        .store
-        .fetch_message(ALICE)
-        .unwrap()
-        .is_some()
-    {
-        handed_to_alice += 1;
-    }
     assert_eq!(
-        handed_to_alice, 3,
+        fanned_out_to(&p, OTHER),
+        1,
         "PLANT-SECOND-LEAVE-HELD: a member is handed what is held, once"
     );
     let refs: Vec<Vec<u8>> = first
@@ -417,6 +424,8 @@ async fn two_devices_of_one_user_leaving_at_once_leave_in_one_commit() {
 }
 
 /// A leave for a user whose leave is held together with one whose is not could be in no Commit, held or not.
+///
+/// Revert check: hold its Remove without the change, and Dan's device goes while Dan stays listed (PLANT-HELD-IN-PART).
 #[tokio::test]
 async fn a_leave_held_in_part_is_refused() {
     let (router, p) = room().await;
@@ -433,7 +442,7 @@ async fn a_leave_held_in_part_is_refused() {
         change(1, 3, &list_change(&[], &[BOB_AT, 3])),
     ];
     let answer = post_from(router, Some(HOME), bundle(&both)).await;
-    assert!(!is_success(&answer), "{answer:?}");
+    assert!(!is_success(&answer), "PLANT-HELD-IN-PART: {answer:?}");
 }
 
 /// A room the hub has not yet seen a Commit for (one founded before the hub learned its epoch) takes a leave at the
