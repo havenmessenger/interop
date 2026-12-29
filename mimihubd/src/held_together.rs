@@ -54,9 +54,9 @@ pub(crate) fn demanded(
     Ok(demanded)
 }
 
-/// What of a leave, `messages` with the participants `removed` its list change removes, is not held yet: without the
-/// Removes of leaves a held Remove names, and without the list change when every participant it removes is on their way
-/// out already. Empty when the user's leave is held in full, as when two of their devices leave at once.
+/// What of a leave, `messages` with the participants `removed` its list change removes, is not held yet: one Remove for
+/// each leaf no held Remove names, and the list change unless every participant it removes is on their way out
+/// already. Empty when the user's leave is held in full, as when two of their devices leave at once.
 pub(crate) fn not_held_yet(
     messages: Vec<Sent>,
     removed: &[u32],
@@ -89,7 +89,8 @@ pub(crate) fn not_held_yet(
         .into_iter()
         .zip(proposals)
         .filter(|(_, proposal)| match &proposal.proposal {
-            ReadProposal::Remove(leaf) => !leaves.contains(leaf),
+            // The first of the leave's own Removes for a leaf counts, as one held before does.
+            ReadProposal::Remove(leaf) => leaves.insert(*leaf),
             ReadProposal::Change(_) => known == 0,
             ReadProposal::Update(_) => true,
         })

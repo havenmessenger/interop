@@ -423,6 +423,29 @@ async fn two_devices_of_one_user_leaving_at_once_leave_in_one_commit() {
     assert_eq!(listed(&p), vec![ALICE, CAROL]);
 }
 
+/// One leave names Bob's leaf twice, the second Remove with authenticated data of its own, so under another reference. A
+/// Commit can carry one of the two, so one is held and handed out.
+///
+/// Revert check: compare a leave with what is held and not with itself, and both are demanded of the next Commit
+/// (PLANT-ONE-LEAF-NAMED-TWICE).
+#[tokio::test]
+async fn a_leave_that_names_a_leaf_twice_is_held_with_one_remove_for_it() {
+    let (router, p) = room().await;
+    let (messages, removal, list) = bobs_leave();
+    let again = proposal_with(1, BOB_AT, &remove_body(BOB_AT), &[8; 64]);
+    assert_ne!(reference_of(&again), removal);
+    let twice = [vec![messages[0].clone(), again], vec![messages[1].clone()]].concat();
+    let answer = post_from(router.clone(), Some(HOME), bundle(&twice)).await;
+    assert!(is_success(&answer), "{answer:?}");
+    let commit = commit_of(1, &[by_reference(&removal), by_reference(&list)]);
+    let answer = post_from(router, None, bundle_of(commit)).await;
+    assert!(
+        is_success(&answer),
+        "PLANT-ONE-LEAF-NAMED-TWICE: {answer:?}"
+    );
+    assert_eq!(listed(&p), vec![ALICE, CAROL]);
+}
+
 /// A leave for a user whose leave is held together with one whose is not could be in no Commit, held or not.
 ///
 /// Revert check: hold its Remove without the change, and Dan's device goes while Dan stays listed (PLANT-HELD-IN-PART).

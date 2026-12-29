@@ -455,7 +455,7 @@ on the wire.
     §12.2 has a committer prefer: a held `Remove`, and an Update only when its leaf is not removed, by a held proposal or
     by the Commit itself, and only the last one held for that leaf. A leave of users whose leave is held already, from
     another of their devices or sent again, is answered `success` and neither held nor fanned out, but for a `Remove` of
-    a leaf no held one names. One that removes a user whose leave is held together with one whose is not is
+    a leaf no held one names. Of several `Remove`s for one leaf in one leave the first is held. One that removes a user whose leave is held together with one whose is not is
     `invalidProposal`. A hub that demands every proposal it holds leaves such a room without a Commit it can take until
     the proposals expire.
   - **For an untracked room signatures are not verified, and what that costs is bounded by who may ask.** The hub holds
