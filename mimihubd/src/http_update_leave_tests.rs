@@ -371,6 +371,71 @@ async fn one_client_leaves_for_every_device_of_its_user() {
     assert_eq!(listed(&p), vec![ALICE, CAROL]);
 }
 
+/// Bob presses "leave" on two devices at once: each sends a Remove for both and the list change. protocol-07 §7.5 lets a
+/// Commit touch one user once, and RFC 9420 §12.2 lets it remove a leaf once, so the second leave is answered as done and
+/// neither held nor handed out.
+///
+/// Revert check: hold it as well, and no Commit goes through until one of the two expires (PLANT-SECOND-LEAVE-HELD).
+#[tokio::test]
+async fn two_devices_of_one_user_leaving_at_once_leave_in_one_commit() {
+    const SECOND: u32 = 3;
+    let (router, p) = room().await;
+    let leave_from = |sender: u32| {
+        vec![
+            remove(1, sender, BOB_AT),
+            remove(1, sender, SECOND),
+            change(1, sender, &list_change(&[], &[BOB_AT])),
+        ]
+    };
+    let first = leave_from(BOB_AT);
+    for leave in [&first, &leave_from(SECOND), &first] {
+        let answer = post_from(router.clone(), Some(HOME), bundle(leave)).await;
+        assert!(is_success(&answer), "{answer:?}");
+    }
+    let mut handed_to_alice = 0;
+    while p
+        .lock()
+        .unwrap()
+        .store
+        .fetch_message(ALICE)
+        .unwrap()
+        .is_some()
+    {
+        handed_to_alice += 1;
+    }
+    assert_eq!(
+        handed_to_alice, 3,
+        "PLANT-SECOND-LEAVE-HELD: a member is handed what is held, once"
+    );
+    let refs: Vec<Vec<u8>> = first
+        .iter()
+        .map(|message| by_reference(&reference_of(message)))
+        .collect();
+    let answer = post_from(router, None, bundle_of(commit_of(1, &refs))).await;
+    assert!(is_success(&answer), "PLANT-SECOND-LEAVE-HELD: {answer:?}");
+    assert_eq!(listed(&p), vec![ALICE, CAROL]);
+}
+
+/// A leave for a user whose leave is held together with one whose is not could be in no Commit, held or not.
+#[tokio::test]
+async fn a_leave_held_in_part_is_refused() {
+    let (router, p) = room().await;
+    p.lock()
+        .unwrap()
+        .add_participant(ROOM, "mimi://home.example/u/dan", 1)
+        .unwrap();
+    let (messages, _, _) = bobs_leave();
+    assert!(is_success(
+        &post_from(router.clone(), Some(HOME), bundle(&messages)).await
+    ));
+    let both = vec![
+        remove(1, 3, 3),
+        change(1, 3, &list_change(&[], &[BOB_AT, 3])),
+    ];
+    let answer = post_from(router, Some(HOME), bundle(&both)).await;
+    assert!(!is_success(&answer), "{answer:?}");
+}
+
 /// A room the hub has not yet seen a Commit for (one founded before the hub learned its epoch) takes a leave at the
 /// leave's own epoch, and the next Commit at that epoch must include it. Revert check: refuse a leave until the hub knows
 /// the room's epoch and the leave is refused.

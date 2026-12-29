@@ -559,10 +559,19 @@ impl VerifiedProposals {
         self,
         groups: &crate::group_store::GroupStore<'_>,
     ) -> Result<(), UpdateRefusal> {
+        self.queue_only(groups, |_| true)
+    }
+
+    /// Queue those proposals in the room's group whose place among the ones verified is `wanted`.
+    pub(crate) fn queue_only(
+        self,
+        groups: &crate::group_store::GroupStore<'_>,
+        wanted: impl Fn(usize) -> bool,
+    ) -> Result<(), UpdateRefusal> {
         let Self {
             mut group, queued, ..
         } = self;
-        for proposal in queued {
+        for (_, proposal) in queued.into_iter().enumerate().filter(|(at, _)| wanted(*at)) {
             group
                 .add_proposal(groups, proposal)
                 .map_err(|_| UpdateRefusal::Store)?;

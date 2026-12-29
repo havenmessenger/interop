@@ -43,6 +43,7 @@ pub mod follower;
 pub mod franking;
 pub mod group_info_endpoint;
 pub mod group_store;
+mod held_together;
 mod held_update;
 mod hosted_untracked;
 pub mod http;
@@ -1686,7 +1687,8 @@ impl Provider {
 
     /// Read the proposals `commit` names by reference into it, from what this hub holds for the room at the Commit's
     /// epoch (protocol-07 §3.5, RFC 9420 §12.4). Every reference must name a proposal held for that epoch, and every
-    /// proposal held for it must be named: the hub requires the next Commit to include them. A held Remove joins the
+    /// proposal held for it that one Commit can carry must be named ([`held_together::demanded`]): the hub requires the
+    /// next Commit to include them. A held Remove joins the
     /// Commit's Removes and a held change becomes its change; a held change beside one sent by value is a second change.
     /// Answers how many held Updates it includes.
     fn include_held_proposals(
@@ -1715,10 +1717,9 @@ impl Provider {
                 unknown,
             ));
         }
-        let left_out: Vec<Vec<u8>> = held
-            .iter()
-            .filter(|(name, _)| !commit.references.contains(name))
-            .map(|(name, _)| name.clone())
+        let left_out: Vec<Vec<u8>> = held_together::demanded(&held, &commit.removes)?
+            .into_iter()
+            .filter(|name| !commit.references.contains(name))
             .collect();
         if !left_out.is_empty() {
             return Err(UpdateRefusal::InvalidProposals(
@@ -2123,27 +2124,29 @@ impl Provider {
                     && decode_proposal_message(&proposal_or_commit)
                         .is_ok_and(|proposal| matches!(proposal.proposal, ReadProposal::Update(_)));
                 self.in_one_write("held proposals", room_uri, || {
-                    if lone_update {
+                    let held = if lone_update {
                         self.hold_update_proposal(
                             room_uri,
                             requester,
                             &proposal_or_commit,
                             now_unix,
                         )?;
+                        vec![proposal_or_commit.clone()]
                     } else {
                         self.hold_leave_proposals(
                             room_uri,
                             requester,
                             std::iter::once(&proposal_or_commit).chain(&more_proposals),
                             now_unix,
-                        )?;
-                    }
-                    Ok(self.fan_out_proposals(
-                        room_uri,
-                        &proposal_or_commit,
-                        &more_proposals,
-                        now_unix,
-                    ))
+                        )?
+                    };
+                    // A member that is handed a proposal has to find it in the next Commit, so only what is held goes out.
+                    Ok(match held.split_first() {
+                        Some((first, more)) => {
+                            self.fan_out_proposals(room_uri, first, more, now_unix)
+                        }
+                        None => Ok(fanout::FanoutReport::default()),
+                    })
                 })
             }
         }
@@ -2198,13 +2201,17 @@ impl Provider {
     /// Commit says so whatever its indices name now); a removed index past the room's list (`invalidProposal`) or a
     /// removed user the requester does not speak for (`notAllowed`, as a room this hub does not host); a message or a room's held
     /// proposals past their bounds (`notAllowed` saying so).
+    ///
+    /// Answers the messages it holds now, which are the ones to hand out: what is held already, as when two devices of one
+    /// user leave at once, is not held a second time ([`held_together::not_held_yet`]), since one Commit could not carry
+    /// both.
     pub fn hold_leave_proposals<'a, 'r>(
         &self,
         room_uri: &str,
         requester: impl Into<crate::requester::Requester<'r>>,
         messages: impl Iterator<Item = &'a Vec<u8>>,
         now_unix: u64,
-    ) -> Result<(), UpdateRefusal> {
+    ) -> Result<Vec<Vec<u8>>, UpdateRefusal> {
         let requester = requester.into();
         const NOT_A_LEAVE: UpdateRefusal = UpdateRefusal::Invalid(
             "proposals are taken only as a leave: Removes and one participant-list change that only removes",
@@ -2218,7 +2225,7 @@ impl Provider {
         let mut change = None;
         let mut change_at = 0;
         let mut oversized = false;
-        let mut held = Vec::new();
+        let mut sent = Vec::new();
         for message in messages {
             oversized |= message.len() > crate::store::MAX_PROPOSAL_BYTES;
             let proposal = decode_proposal_message(message)
@@ -2250,10 +2257,10 @@ impl Provider {
                         return Err(NOT_A_LEAVE);
                     }
                     change = Some(update);
-                    change_at = held.len();
+                    change_at = sent.len();
                 }
             }
-            held.push((proposal.reference, message.clone()));
+            sent.push((proposal.reference, message.clone()));
         }
         let (Some(epoch), Some(change)) = (epoch, change) else {
             return Err(NOT_A_LEAVE);
@@ -2290,13 +2297,18 @@ impl Provider {
                 "a proposal is larger than a leave needs",
             ));
         }
+        let held = self
+            .store
+            .held_proposals(room_uri, epoch, now_unix)
+            .map_err(|_| UpdateRefusal::Store)?;
+        let new = held_together::not_held_yet(sent.clone(), &change.removed_indices, &held)?;
         // A tracked room's group holds them too, verified against its tree, so the Commit that names them stages; the
         // change is authorized for its own proposer, the leaving member (room-policy-04 §8.1.2, canRemoveSelf).
         if let Some(tracking) = self
             .room_tracking(room_uri)
             .map_err(|_| UpdateRefusal::Store)?
         {
-            let messages: Vec<&[u8]> = held.iter().map(|(_, message)| message.as_slice()).collect();
+            let messages: Vec<&[u8]> = sent.iter().map(|(_, message)| message.as_slice()).collect();
             let verified = self.verify_tracked_proposals(room_uri, &tracking, &messages)?;
             let proposer = verified
                 .senders
@@ -2308,16 +2320,17 @@ impl Provider {
                 .room_policy(room_uri)
                 .map_err(|_| UpdateRefusal::Store)?;
             crate::role_checks::authorize_change(policy.as_ref(), &rows, &proposer, &change)?;
-            verified.queue(&self.store.groups())?;
+            verified.queue_only(&self.store.groups(), |at| new.contains(&sent[at]))?;
         }
         self.store
-            .hold_proposals(room_uri, epoch, &held, now_unix)
+            .hold_proposals(room_uri, epoch, &new, now_unix)
             .map_err(|e| match store_refusal(&e) {
                 UpdateRefusal::NotAllowed => UpdateRefusal::Limit(
                     "the room holds as many proposals as it can for its next Commit",
                 ),
                 other => other,
-            })
+            })?;
+        Ok(new.into_iter().map(|(_, message)| message).collect())
     }
 
     /// Enact a `ParticipantListUpdate` on this room's participants vector, as ONE atomic transition: a failure

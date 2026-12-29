@@ -415,3 +415,6 @@ fn a_commit_touching_one_user_twice_is_refused_at_the_hub() {
     assert_eq!(hub_list(&p), everyone);
     assert_eq!(tracked_list(&p), everyone);
 }
+
+#[path = "held_together_tests.rs"]
+mod held_together;
