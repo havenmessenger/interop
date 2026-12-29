@@ -1,8 +1,9 @@
-//! More is held about one device than one Commit can carry, and the room's next Commit goes through all the same: the hub
-//! demands of it what MLS lets it carry, and never less than a leave.
+//! What is held for a room's next Commit never keeps the room without one: the hub holds nothing that no Commit could carry,
+//! and demands of it a leave, no more and no less.
 
 use super::*;
 use mimi_core::commit_wire::decode_proposal_message;
+use openmls_traits::OpenMlsProvider;
 
 fn reference(message: &[u8]) -> Vec<u8> {
     decode_proposal_message(message).unwrap().reference
@@ -60,30 +61,185 @@ fn a_member_that_renews_and_leaves_is_out_with_the_next_commit() {
     assert_eq!(hub_list(&p), [uri("alice"), uri("carol"), uri("dave")]);
 }
 
-/// Bob's client sends two Updates before anybody commits: a Commit carries the later one.
+/// Bob's Update reaches the hub right before a Commit whose maker had not seen it, and one right after another: the Commit
+/// may leave out any of them.
 ///
-/// Revert check: demand both, and no Commit goes through until the first expires (PLANT-EVERY-UPDATE-DEMANDED).
+/// Revert check: demand a held Update, and a member who renews its leaf in time holds off whoever commits
+/// (PLANT-UPDATE-DEMANDED).
 #[test]
-fn of_two_updates_of_one_leaf_the_later_one_is_demanded() {
+fn a_commit_may_leave_a_held_update_out() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = tracked_room(&p);
+    bob_renews(&p, &mut room);
+    let commit = alice_removes(&mut room, 3);
+    apply(&p, &commit).expect("PLANT-UPDATE-DEMANDED: Alice had not seen it");
+    assert_eq!(hub_list(&p), [uri("alice"), uri("bob"), uri("carol")]);
+
     let p = Provider::in_memory("hub.example").unwrap();
     let mut room = tracked_room(&p);
     let first = bob_renews(&p, &mut room);
-    let second = bob_renews(&p, &mut room);
+    bob_renews(&p, &mut room);
+    keep(&mut room, 0, &[first]);
+    let commit = alices_commit(&mut room, &[]);
+    apply(&p, &commit).expect("PLANT-UPDATE-DEMANDED: Alice had seen the first alone");
+}
 
-    keep(&mut room, 2, std::slice::from_ref(&first));
-    let (carol, group) = (&room.members[2], &mut room.groups[2]);
-    let (older, _, _) = group
-        .commit_to_pending_proposals(&carol.provider, &carol.signer)
+/// The hub's answer to a Commit that names Bob's Update and does not apply says so by the Update's name.
+///
+/// Revert check: refuse it as any other, and its maker can't tell what to leave out (PLANT-UPDATE-UNNAMED).
+#[test]
+fn a_commit_that_does_not_apply_is_told_the_updates_it_names() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = tracked_room(&p);
+    let update = bob_renews(&p, &mut room);
+    keep(&mut room, 0, std::slice::from_ref(&update));
+    let mut commit = alices_commit(&mut room, &[]);
+    // The last byte of the signature: after it come the confirmation tag and the membership tag, each with its length.
+    let signed = commit.len() - 2 * 33 - 1;
+    commit[signed] ^= 1;
+    match apply(&p, &commit) {
+        Err(UpdateRefusal::InvalidProposals(_, names)) => {
+            assert_eq!(names, [reference(&update)], "PLANT-UPDATE-UNNAMED");
+        }
+        other => panic!("PLANT-UPDATE-UNNAMED: {other:?}"),
+    }
+}
+
+/// The member's client with a source of randomness that always gives the same: two such clients make the same key.
+struct SameKey<'a>(&'a Member);
+
+impl openmls_traits::random::OpenMlsRand for SameKey<'_> {
+    type Error = std::convert::Infallible;
+
+    fn random_array<const N: usize>(&self) -> Result<[u8; N], Self::Error> {
+        Ok([7; N])
+    }
+
+    fn random_vec(&self, len: usize) -> Result<Vec<u8>, Self::Error> {
+        Ok(vec![7; len])
+    }
+}
+
+impl<'a> OpenMlsProvider for SameKey<'a> {
+    type CryptoProvider =
+        <openmls_rust_crypto::OpenMlsRustCrypto as OpenMlsProvider>::CryptoProvider;
+    type RandProvider = Self;
+    type StorageProvider =
+        <openmls_rust_crypto::OpenMlsRustCrypto as OpenMlsProvider>::StorageProvider;
+
+    fn storage(&self) -> &Self::StorageProvider {
+        self.0.provider.storage()
+    }
+
+    fn crypto(&self) -> &Self::CryptoProvider {
+        self.0.provider.crypto()
+    }
+
+    fn rand(&self) -> &Self::RandProvider {
+        self
+    }
+}
+
+/// The Update of the member at `at`, whose new encryption key is the same whoever makes it.
+fn renews_to_the_same_key(room: &mut Room, at: usize) -> Vec<u8> {
+    let (member, group) = (&room.members[at], &mut room.groups[at]);
+    let (update, _) = group
+        .propose_self_update(
+            &SameKey(member),
+            &member.signer,
+            LeafNodeParameters::default(),
+        )
         .unwrap();
-    assert_eq!(
-        left_out(apply(&p, &older.tls_serialize_detached().unwrap())),
-        [reference(&second)],
-        "the leaf Bob has moved on from is not put in his place"
+    update.tls_serialize_detached().unwrap()
+}
+
+/// Carol's Update brings the key that Bob's held one does, and then the key that Bob's leaf has. An encryption key is one
+/// leaf's alone (RFC 9420 §7.3). The room's next Commit goes through after each refusal.
+///
+/// Revert check: hold it (PLANT-KEY-TWICE).
+#[test]
+fn an_update_with_another_leafs_encryption_key_is_not_held() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = tracked_room(&p);
+    let holds = |update: &[u8]| p.hold_update_proposal(ROOM, Some(&peer()), update, NOW);
+    let bobs = renews_to_the_same_key(&mut room, 1);
+    holds(&bobs).expect("the first to bring a key may");
+    let carols = renews_to_the_same_key(&mut room, 2);
+    assert!(
+        matches!(holds(&carols), Err(UpdateRefusal::Invalid(_))),
+        "PLANT-KEY-TWICE: beside a held Update"
     );
 
-    keep(&mut room, 0, &[first, second]);
+    keep(&mut room, 0, std::slice::from_ref(&bobs));
     let commit = alices_commit(&mut room, &[]);
-    apply(&p, &commit).expect("PLANT-EVERY-UPDATE-DEMANDED: one Update for each leaf");
+    apply(&p, &commit).expect("the room goes on");
+    room.groups[2]
+        .clear_pending_proposals(room.members[2].provider.storage())
+        .unwrap();
+    keep(&mut room, 2, &[bobs]);
+    let ProcessedMessageContent::StagedCommitMessage(staged) = deliver(&mut room, 2, &commit)
+    else {
+        panic!("Alice's Commit");
+    };
+    let (carol, group) = (&room.members[2], &mut room.groups[2]);
+    group.merge_staged_commit(&carol.provider, *staged).unwrap();
+    let carols = renews_to_the_same_key(&mut room, 2);
+    assert!(
+        matches!(holds(&carols), Err(UpdateRefusal::Invalid(_))),
+        "PLANT-KEY-TWICE: beside Bob's leaf"
+    );
+}
+
+/// The Update of the member at `at` to the signature key of `key`, a client of the same user, which signs the new leaf.
+fn renews_to_the_key_of(room: &mut Room, at: usize, key: &Member) -> Vec<u8> {
+    let (member, group) = (&room.members[at], &mut room.groups[at]);
+    let (update, _) = group
+        .propose_self_update_with_new_signer(
+            &member.provider,
+            &member.signer,
+            NewSignerBundle {
+                signer: &key.signer,
+                credential_with_key: key.credential.clone(),
+            },
+            LeafNodeParameters::default(),
+        )
+        .unwrap();
+    update.tls_serialize_detached().unwrap()
+}
+
+/// Bob has two clients. One renews its leaf to the signature key of the other, and then both bring the same new key: a
+/// signature key is one leaf's alone too (RFC 9420 §7.3). A renewal that keeps its own key is held.
+///
+/// Revert check: look at the encryption key alone, and the members whose clients check both fall out of the room at the
+/// Commit the others take (PLANT-SIGNATURE-KEY-TWICE).
+#[test]
+fn an_update_with_another_leafs_signature_key_is_not_held() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = tracked_room_of(&p, &["alice", "bob", "bob", "dave"]);
+    let holds = |update: &[u8]| p.hold_update_proposal(ROOM, Some(&peer()), update, NOW);
+    let mut others = Member::new(&uri("bob"));
+    std::mem::swap(&mut others.signer, &mut room.members[2].signer);
+    others.credential = room.members[2].credential.clone();
+    let taken = renews_to_the_key_of(&mut room, 1, &others);
+    assert!(
+        matches!(holds(&taken), Err(UpdateRefusal::Invalid(_))),
+        "PLANT-SIGNATURE-KEY-TWICE: beside the other client's leaf"
+    );
+    std::mem::swap(&mut others.signer, &mut room.members[2].signer);
+
+    let new = Member::new(&uri("bob"));
+    let first = renews_to_the_key_of(&mut room, 1, &new);
+    holds(&first).expect("the first to bring a key may");
+    let second = renews_to_the_key_of(&mut room, 2, &new);
+    assert!(
+        matches!(holds(&second), Err(UpdateRefusal::Invalid(_))),
+        "PLANT-SIGNATURE-KEY-TWICE: beside a held Update"
+    );
+    let (dave, group) = (&room.members[3], &mut room.groups[3]);
+    let (same, _) = group
+        .propose_self_update(&dave.provider, &dave.signer, LeafNodeParameters::default())
+        .unwrap();
+    holds(&same.tls_serialize_detached().unwrap()).expect("a client may keep its own key");
 }
 
 /// Bob's client sends its leave again before anybody commits, with other authenticated data, so its Remove has a reference
@@ -155,8 +311,7 @@ fn alice_removes(room: &mut Room, member: u32) -> Vec<u8> {
 
 /// Alice removes Bob while an Update of his is held: her Commit can't carry both.
 ///
-/// Revert check: demand the Update of a leaf the Commit removes itself, and Bob keeps himself in by sending one every
-/// quarter of an hour (PLANT-UPDATE-HOLDS-OFF-A-REMOVAL).
+/// Revert check: demand the Update of a leaf the Commit removes itself (PLANT-UPDATE-HOLDS-OFF-A-REMOVAL).
 #[test]
 fn a_held_update_does_not_keep_its_sender_in_the_room() {
     let p = Provider::in_memory("hub.example").unwrap();

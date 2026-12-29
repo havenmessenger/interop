@@ -1,6 +1,6 @@
 //! A member's Update is held for the room's next Commit when the hub can check it against the room's tree: the new leaf
-//! keeps its user, and the request comes from a party that speaks for that user. A held Update must be in the next Commit,
-//! which is then taken though it changes no list.
+//! keeps its user, and the request comes from a party that speaks for that user. The next Commit may name it, and is then
+//! taken though it changes no list.
 
 use mimi_core::participant_list::{
     encode_participant_list_data, ParticipantListData, UserRolePair,
@@ -8,6 +8,7 @@ use mimi_core::participant_list::{
 use mimi_core::protocol_wire::{GroupInfoOption, GroupInfoRepresentation};
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
+use openmls_traits::OpenMlsProvider;
 
 use crate::mls_fixtures::{add_and_join, group_info_after, Member};
 use crate::peer::PeerIdentity;
@@ -91,7 +92,7 @@ fn bobs_update(room: &mut Room, parameters: LeafNodeParameters) -> Vec<u8> {
 }
 
 /// Bob's Update keeping his user is held, and Alice's next Commit, which takes it in by reference, is accepted though it
-/// changes no list; a Commit that leaves it out is refused.
+/// changes no list.
 #[test]
 fn a_members_update_is_held_and_its_commit_taken() {
     let p = Provider::in_memory("hub.example").unwrap();
@@ -302,4 +303,73 @@ fn a_commit_carrying_another_members_update_by_value_is_refused() {
         "the room's epoch is unchanged"
     );
     assert_eq!(p.store.list_participant_rows(ROOM).unwrap().len(), rows);
+}
+
+/// Bob's new leaf no longer lists the credential type Alice's has, which every member's leaf must (RFC 9420 §7.3). His
+/// client makes no such leaf, so it is made on a copy of his group that has his own leaf in Alice's place; what is signed
+/// doesn't show the tree.
+///
+/// Revert check: hold it (PLANT-LEAF-WITHOUT-SUPPORT).
+#[test]
+fn an_update_that_no_longer_supports_the_other_members_is_refused() {
+    use crate::didwebvh_fixtures::{commit_welcoming, group, join, Change};
+    let p = Provider::in_memory("hub.example").unwrap();
+    for user in [ALICE, BOB] {
+        p.add_participant(ROOM, user, 1).unwrap();
+    }
+    let alice = Member::did_webvh(ALICE, "alice");
+    let bob = Member::basic_listing_did_webvh(BOB);
+    let mut alices = group(&alice, GROUP);
+    let (_, group_info, tree, welcome) = commit_welcoming(
+        &mut alices,
+        &alice,
+        Change {
+            adds: vec![&bob],
+            ..Change::default()
+        },
+    );
+    p.seed_room_tree(
+        ROOM,
+        0,
+        Some(&peer()),
+        &GroupInfoOption {
+            representation: GroupInfoRepresentation::Full,
+            payload: group_info,
+        },
+        &[&[1u8][..], &tree].concat(),
+    );
+    assert!(p.room_tracking(ROOM).unwrap().is_some(), "it is tracked");
+    let bobs = join(&bob, welcome.expect("a Welcome"), &tree);
+    let renews = |capabilities: Capabilities, alone: bool| {
+        let copy = openmls_rust_crypto::OpenMlsRustCrypto::default();
+        let mut values = bob.provider.storage().values.read().unwrap().clone();
+        if alone {
+            let stored = values
+                .iter_mut()
+                .find(|(key, _)| key.starts_with(b"Tree"))
+                .map(|(_, tree)| tree)
+                .unwrap();
+            let mut tree: serde_json::Value = serde_json::from_slice(stored).unwrap();
+            tree["tree"]["leaf_nodes"][0] = tree["tree"]["leaf_nodes"][1].clone();
+            *stored = serde_json::to_vec(&tree).unwrap();
+        }
+        *copy.storage().values.write().unwrap() = values;
+        let mut group = MlsGroup::load(copy.storage(), bobs.group_id())
+            .unwrap()
+            .unwrap();
+        let parameters = LeafNodeParameters::builder()
+            .with_capabilities(capabilities)
+            .build();
+        let (update, _) = group
+            .propose_self_update(&copy, &bob.signer, parameters)
+            .unwrap();
+        update.tls_serialize_detached().unwrap()
+    };
+    let hold = |update: &[u8]| p.hold_update_proposal(ROOM, Some(&peer()), update, NOW);
+    let less = renews(crate::mls_fixtures::capabilities(), true);
+    assert!(
+        matches!(hold(&less), Err(UpdateRefusal::Invalid(_))),
+        "PLANT-LEAF-WITHOUT-SUPPORT"
+    );
+    hold(&renews(bob.leaf_capabilities(), false)).expect("one that supports them all is held");
 }

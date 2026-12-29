@@ -434,12 +434,16 @@ on the wire.
   reference is below), `PreSharedKey`, `ReInit`, `ExternalInit`, `SelfRemove`, changes it may not carry together, or no
   change is still refused, whichever order it is in. An external Commit is the exception for `ExternalInit`, which it
   must carry once (DIV-1).
-- **A member renewing its own leaf.** An `update` whose bundle is one `Update` proposal, alone, is held the way a leave
-  is, for the next Commit at its epoch to include by reference, and only in a room whose tree the hub keeps: the hub
-  must tell whose leaf it replaces. It verifies against the sender's leaf in that tree, the requester must speak for the
+- **A member renewing its own leaf.** An `update` whose bundle is one `Update` proposal, alone, is held for
+  the next Commit at its epoch to name by reference, and only in a room whose tree the hub keeps: the hub must tell whose
+  leaf it replaces. It verifies against the sender's leaf in that tree, the requester must speak for the
   sender's user, and the new leaf must be a valid successor of the old one: the same user, and for a `did_webvh`
-  credential the same member log carried forward under the same `mimi:` URI (`credential::is_successor`). A room
-  without a tree, a renamed user, or a requester for another provider is refused. The Commit that takes it in changes no
+  credential the same member log carried forward under the same `mimi:` URI (`credential::is_successor`). It must be one
+  a Commit can carry: its encryption key is new in the group, its signature key is no other member's, and the leaf supports
+  what the group requires (RFC 9420 §7.3, `leaf_support.rs`). A room without a tree, a renamed user, or a requester for another provider is refused. The
+  next Commit may leave a held Update out: -07 §3.5 has the hub require the proposals of a leave, and RFC 9420 §12.4 has a
+  committer include (SHOULD) what it received. When a Commit that names held Updates does not apply to the group, it is
+  `invalidProposal` with their `ProposalRef`s, so its committer can make it again without them. The Commit that takes it in changes no
   list, and is accepted for it only when every proposal it carries is an Update the hub held, by reference: one that also
   adds or removes a client by value, or carries any other change, goes through the rules for a change.
 - **A member leaving (-07 §3.5).** A leaving client cannot remove its own devices, so it sends its proposals to the hub:
@@ -447,21 +451,18 @@ on the wire.
   participant-list change that only removes participants, with `Remove`s, all member-sent `PublicMessage`s. In a room
   whose tree it keeps, the `Remove`s name exactly the clients of the users the change takes off, as -07 §3.5 has a leaving
   client propose; any other leave is `notAllowed`. It holds them, each named by its `ProposalRef` (RFC 9420 §5.2, SHA-256 under 0x0001) and kept as sent. The change may arrive as
-  the AppDataUpdate for `0x0022` or as `0xF7A0`. The next Commit at that epoch must include every held proposal by
+  the AppDataUpdate for `0x0022` or as `0xF7A0`. The next Commit at that epoch must include every proposal of a held leave by
   reference (RFC 9420 §12.4: a proposal from another member is included by reference). A reference to nothing held for
-  the Commit's epoch, a reference named twice, or a held proposal left out is `invalidProposal`, with those
+  the Commit's epoch, a reference named twice, or a proposal of a held leave left out is `invalidProposal`, with those
   `ProposalRef`s in `invalidProposals`; nothing changes. A held `Remove` joins the Commit's `Remove`s and the held change
   becomes one of its changes, and §7.5 is checked as above, so a committer's own participant-list change beside a held one
   is a second participant-list update and is refused.
-  - **What one Commit cannot carry is not demanded of it.** -07 §3.5 has the next Commit include the proposals the hub
-    holds, and says nothing of several about one leaf or one user, while RFC 9420 §12.2 makes a Commit with two Update or
-    Remove proposals for one leaf invalid and -07 §7.5 lets a Commit touch a user once. The hub demands what RFC 9420
-    §12.2 has a committer prefer: a held `Remove`, and an Update only when its leaf is not removed, by a held proposal or
-    by the Commit itself, and only the last one held for that leaf. A leave of users whose leave is held already, from
-    another of their devices or sent again, is answered `success` and neither held nor fanned out, but for a `Remove` of
-    a leaf no held one names. Of several `Remove`s for one leaf in one leave the first is held. One that removes a user whose leave is held together with one whose is not is
-    `invalidProposal`. A hub that demands every proposal it holds leaves such a room without a Commit it can take until
-    the proposals expire.
+  - **What one Commit cannot carry is not held.** -07 §3.5 has the next Commit include a leave the hub holds, and says
+    nothing of several about one leaf or one user, while RFC 9420 §12.2 makes a Commit with two Remove proposals for one
+    leaf invalid and -07 §7.5 lets a Commit touch a user once. A leave of users whose leave is held already, from another
+    of their devices or sent again, is answered `success` and neither held nor fanned out, but for a `Remove` of a leaf no
+    held one names. Of several `Remove`s for one leaf in one leave the first is held. One that removes a user whose leave
+    is held together with one whose is not is `invalidProposal`.
   - **For an untracked room signatures are not verified, and what that costs is bounded by who may ask.** The hub holds
     no group state for it, so it verifies neither a proposal's signature nor its membership tag, as for a Commit (a
     tracked room's proposals are verified against its tree, above). A held proposal that the next

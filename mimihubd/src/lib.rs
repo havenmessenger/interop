@@ -50,6 +50,7 @@ pub mod http;
 pub mod identifier_search;
 pub mod key_material_proxy;
 mod keypackage_consent;
+mod leaf_support;
 mod list_leaves;
 mod missed;
 #[cfg(test)]
@@ -1392,12 +1393,17 @@ impl Provider {
             .room_tracking(room_uri)
             .map_err(|_| UpdateRefusal::Store)?
         {
-            Some(tracking) => Some(self.stage_tracked_commit(
-                room_uri,
-                &tracking,
-                commit_bytes,
-                bundle.map(|(group_info, _)| group_info),
-            )?),
+            Some(tracking) => Some(
+                self.stage_tracked_commit(
+                    room_uri,
+                    &tracking,
+                    commit_bytes,
+                    bundle.map(|(group_info, _)| group_info),
+                )
+                .map_err(|refusal| {
+                    self.naming_held_updates(room_uri, &commit, now_unix, refusal)
+                })?,
+            ),
             None => None,
         };
         // A client of one of our users is added only into a room the user's consent covers (`keypackage_consent.rs`),
@@ -1685,11 +1691,43 @@ impl Provider {
         })
     }
 
+    /// `refusal` of a Commit that does not apply to the room's group, saying which held Updates it names, when it names any:
+    /// its committer can make it again without them, since the next Commit need not include an Update.
+    fn naming_held_updates(
+        &self,
+        room_uri: &str,
+        commit: &DecodedCommit,
+        now_unix: u64,
+        refusal: UpdateRefusal,
+    ) -> UpdateRefusal {
+        if !matches!(refusal, UpdateRefusal::NotAllowed) || commit.references.is_empty() {
+            return refusal;
+        }
+        let Ok(held) = self.store.held_proposals(room_uri, commit.epoch, now_unix) else {
+            return refusal;
+        };
+        let updates: Vec<Vec<u8>> = held
+            .into_iter()
+            .filter(|(name, message)| {
+                commit.references.contains(name)
+                    && decode_proposal_message(message)
+                        .is_ok_and(|held| matches!(held.proposal, ReadProposal::Update(_)))
+            })
+            .map(|(name, _)| name)
+            .collect();
+        if updates.is_empty() {
+            return refusal;
+        }
+        UpdateRefusal::InvalidProposals(
+            "the Commit does not apply to the room's group with the Updates it names; it need not include them",
+            updates,
+        )
+    }
+
     /// Read the proposals `commit` names by reference into it, from what this hub holds for the room at the Commit's
     /// epoch (protocol-07 §3.5, RFC 9420 §12.4). Every reference must name a proposal held for that epoch, and every
-    /// proposal held for it that one Commit can carry must be named ([`held_together::demanded`]): the hub requires the
-    /// next Commit to include them. A held Remove joins the
-    /// Commit's Removes and a held change becomes its change; a held change beside one sent by value is a second change.
+    /// proposal of a held leave must be named ([`held_together::demanded`]): the hub requires the next Commit to include
+    /// them. A held Remove joins the Commit's Removes and a held change becomes its change; a held change beside one sent by value is a second change.
     /// Answers how many held Updates it includes.
     fn include_held_proposals(
         &self,
@@ -1717,7 +1755,7 @@ impl Provider {
                 unknown,
             ));
         }
-        let left_out: Vec<Vec<u8>> = held_together::demanded(&held, &commit.removes)?
+        let left_out: Vec<Vec<u8>> = held_together::demanded(&held)?
             .into_iter()
             .filter(|name| !commit.references.contains(name))
             .collect();

@@ -1,10 +1,9 @@
-//! Which of the proposals held for a room's next Commit that one Commit can carry.
+//! Which of the proposals held for a room's next Commit it has to include.
 //!
-//! The next Commit must include what the hub holds (protocol-07 §3.5). But a Commit is not valid with several Update or
-//! Remove proposals for one leaf (RFC 9420 §12.2), nor with two participant-list updates for one user (protocol-07 §7.5):
-//! held all the same, they would leave the room without a Commit it can take until they expire. So of what is held about
-//! one leaf the hub demands the one the RFC has a committer prefer, "any Remove received, or the most recent Update if
-//! there are no Removes"; and a leave that says again what is held already is not held a second time.
+//! The next Commit must include a leave the hub holds (protocol-07 §3.5). But a Commit is not valid with several Remove
+//! proposals for one leaf (RFC 9420 §12.2), nor with two participant-list updates for one user (protocol-07 §7.5): held all
+//! the same, they would leave the room without a Commit it can take until they expire. So a leave that says again what is
+//! held already is not held a second time.
 
 use std::collections::BTreeSet;
 
@@ -26,32 +25,14 @@ fn read(held: &[Sent]) -> Result<Vec<DecodedProposal>, UpdateRefusal> {
         .collect()
 }
 
-/// The references the next Commit has to name of `held`, in the order they were held, when it removes the leaves
-/// `removed_by_value` itself. Left out are the Updates of a leaf that a held Remove or the Commit itself removes, and
-/// every Update of a leaf but its last. A Remove is never left out for an Update: whoever asked to leave is out with the
-/// next Commit.
-pub(crate) fn demanded(
-    held: &[Sent],
-    removed_by_value: &[u32],
-) -> Result<Vec<Vec<u8>>, UpdateRefusal> {
-    let proposals = read(held)?;
-    let mut gone: BTreeSet<u32> = removed_by_value.iter().copied().collect();
-    gone.extend(proposals.iter().filter_map(|held| match held.proposal {
-        ReadProposal::Remove(leaf) => Some(leaf),
-        _ => None,
-    }));
-    let mut updated = BTreeSet::new();
-    let mut demanded: Vec<Vec<u8>> = proposals
+/// The references the next Commit has to name of `held`, in the order they were held: those of a leave, its Removes and its
+/// list change. An Update is the committer's to include or to leave out ([`crate::held_update`]).
+pub(crate) fn demanded(held: &[Sent]) -> Result<Vec<Vec<u8>>, UpdateRefusal> {
+    Ok(read(held)?
         .into_iter()
-        .rev()
-        .filter(|held| match held.proposal {
-            ReadProposal::Update(_) => !gone.contains(&held.sender) && updated.insert(held.sender),
-            ReadProposal::Remove(_) | ReadProposal::Change(_) => true,
-        })
+        .filter(|held| !matches!(held.proposal, ReadProposal::Update(_)))
         .map(|held| held.reference)
-        .collect();
-    demanded.reverse();
-    Ok(demanded)
+        .collect())
 }
 
 /// What of a leave, `messages` with the participants `removed` its list change removes, is not held yet: one Remove for

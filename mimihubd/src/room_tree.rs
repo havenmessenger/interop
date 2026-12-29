@@ -554,6 +554,50 @@ impl VerifiedProposals {
         ))
     }
 
+    /// What keeps the one verified proposal, an Update, out of every Commit: a key that another client's held Update brings or
+    /// a member has already, or a leaf without support for what the group requires and uses. `None` when nothing does.
+    ///
+    /// RFC 9420 §7.3 has a leaf's encryption key and its signature key each unique among the members. An Update brings a new
+    /// encryption key, so not its sender's own either; the signature key it may keep. Not every client checks the signature
+    /// key of an Update, and one that does would refuse a Commit the others took.
+    pub(crate) fn update_no_commit_carries(
+        &self,
+        groups: &crate::group_store::GroupStore<'_>,
+    ) -> Result<Option<&'static str>, UpdateRefusal> {
+        use openmls::prelude::Proposal;
+        let Some((Proposal::Update(update), Sender::Member(sender))) = self
+            .queued
+            .first()
+            .map(|queued| (queued.proposal(), queued.sender()))
+        else {
+            return Ok(None);
+        };
+        let new = update.leaf_node();
+        let held = self
+            .group
+            .queued_proposals(groups)
+            .map_err(|_| UpdateRefusal::Store)?;
+        let held_elsewhere = held.iter().any(|(_, held)| match held.proposal() {
+            Proposal::Update(other) => {
+                *held.sender() != Sender::Member(*sender)
+                    && (other.leaf_node().encryption_key() == new.encryption_key()
+                        || other.leaf_node().signature_key() == new.signature_key())
+            }
+            _ => false,
+        });
+        let a_members = self.group.members().any(|member| {
+            self.group.leaf(member.index).is_some_and(|leaf| {
+                leaf.encryption_key() == new.encryption_key()
+                    || (member.index != *sender && leaf.signature_key() == new.signature_key())
+            })
+        });
+        if held_elsewhere || a_members {
+            return Ok(Some("an Update's key is one another leaf has already"));
+        }
+        Ok((!crate::leaf_support::supports_the_group(&self.group, new))
+            .then_some("an Update's new leaf does not support what the room's group requires"))
+    }
+
     /// Whether the Removes among them name exactly the clients `users` have in the room: each one, and no leaf besides.
     pub(crate) fn remove_every_client_of(&self, users: &[String]) -> bool {
         let named: std::collections::BTreeSet<u32> = self
