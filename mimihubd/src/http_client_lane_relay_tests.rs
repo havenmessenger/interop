@@ -7,7 +7,7 @@ use base64::Engine;
 use mimi_core::consent::{ConsentEntry, ConsentOperation};
 use mimi_core::protocol_wire::{IdentifierUri, KeyMaterialRequest, KeyMaterialResponse};
 
-use super::client_lane_tests::{call, lane, signed};
+use super::client_lane_tests::{call, lane, signed, Lane};
 use super::tests::real_keypackage_for;
 use crate::mls_fixtures::Member;
 
@@ -126,84 +126,134 @@ async fn a_room_on_another_hub_without_an_outbound_client_is_502() {
     assert_eq!(status, StatusCode::BAD_GATEWAY);
 }
 
-/// A keyMaterial request that requires the did_webvh credential type is answered only with a KeyPackage whose leaf names
-/// the did_webvh_heads record in its `app_components` (draft-atwood-mls-didwebvh-credential: a provider "SHOULD return
-/// only KeyPackages whose LeafNode lists both"): Bob's KeyPackage that lists the credential alone meets nothing, and
-/// the one naming the record too is served. Revert check: skip the record test, and the first is served.
+/// A keyMaterial request that requires a did_webvh credential type, either one, is answered only with a KeyPackage whose
+/// leaf names the did_webvh_heads record in its `app_components` (draft-atwood-mls-didwebvh-credential: a provider
+/// "SHOULD return only KeyPackages whose LeafNode lists both") and whose own did_webvh credential is under a type the
+/// request names, though Bob's leaves list both types: his KeyPackage that lists the credential alone meets nothing, the
+/// one naming the record too meets a request for the type it carries or for both, and a request for the other type alone
+/// takes nothing. Revert check: skip the record test, for one type or for both, and the first is served; skip the test of
+/// the type carried, and the request for the other type is.
 #[tokio::test]
 async fn key_material_requiring_did_webvh_is_answered_with_a_key_package_naming_the_record() {
-    use openmls::prelude::tls_codec::Serialize as _;
-    use openmls::prelude::{CredentialType, RequiredCapabilitiesExtension};
-    let l = lane("relay-km-did-webvh");
-    let (status, body) = call(&l.router, signed(&l.key, "createRoom", ALICE, "{}")).await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let room = body["room"].as_str().unwrap().to_string();
-    l.provider
-        .lock()
-        .unwrap()
-        .record_consent_decision(
-            &ConsentEntry {
-                operation: ConsentOperation::Grant,
-                requester_uri: ALICE.into(),
-                target_uri: BOB.into(),
-                room_uri: None,
-                client_key_packages: Vec::new(),
-                consent_extensions: Vec::new(),
-            },
-            super::now_unix(),
-        )
-        .unwrap();
-    let bob = Member::did_webvh(BOB, "bob");
-    let heads = crate::didwebvh_fixtures::heads();
-    let lists_credential_only = bob.key_package().tls_serialize_detached().unwrap();
-    let names_the_record = bob
-        .key_package_naming_components(&[heads])
-        .tls_serialize_detached()
-        .unwrap();
-    let alice = Member::new(ALICE);
-    let request = || {
-        let mut request = KeyMaterialRequest::minimal(ALICE, BOB).unwrap();
-        request.room_id = IdentifierUri(room.clone());
-        request.required_capabilities = RequiredCapabilitiesExtension::new(
-            &[],
-            &[],
-            &[CredentialType::Other(
-                crate::credential::DID_WEBVH.credential_type(),
-            )],
+    use crate::didwebvh_fixtures::{heads, PRIVATE_USE, SUGGESTED};
+    for (carried, other) in [(SUGGESTED, PRIVATE_USE), (PRIVATE_USE, SUGGESTED)] {
+        let asked = BobsKeyMaterial::new(carried).await;
+        asked.publish(&asked.bob.key_package());
+        let body = asked.ask(&[carried]).await;
+        assert!(
+            asked.served(&body).is_none(),
+            "PLANT-KM-DIDWEBVH-COMPONENT: asked for 0x{carried:04x}, a KeyPackage not naming the record was served: {body}"
         );
-        request.requester_signature_key = alice.credential.signature_key.clone();
-        request.requester_credential = alice.credential.credential.clone();
-        request.sign(&alice.signer).unwrap();
-        serde_json::json!({ "request": STANDARD.encode(request.encode().unwrap()) }).to_string()
-    };
-    let accepted = l.provider.lock().unwrap().accepted_suites().to_vec();
-    let answer = |body: serde_json::Value| {
+        let names_the_record = asked.bob.key_package_naming_components(&[heads()]);
+        asked.publish(&names_the_record);
+        let body = asked.ask(&[other]).await;
+        assert!(
+            asked.served(&body).is_none(),
+            "PLANT-KM-DIDWEBVH-OTHER-TYPE: asked for 0x{other:04x}, a KeyPackage under 0x{carried:04x} was served: {body}"
+        );
+        let body = asked.ask(&[carried]).await;
+        assert_eq!(
+            asked.served(&body),
+            Some(serialized(&names_the_record)),
+            "the KeyPackage naming the record is served, and was not used up by the request before: {body}"
+        );
+        let further = asked.bob.key_package_naming_components(&[heads()]);
+        asked.publish(&further);
+        let body = asked.ask(&[other, carried]).await;
+        assert_eq!(
+            asked.served(&body),
+            Some(serialized(&further)),
+            "a request for both types takes a KeyPackage under either: {body}"
+        );
+    }
+}
+
+fn serialized(key_package: &openmls::prelude::KeyPackage) -> Vec<u8> {
+    use openmls::prelude::tls_codec::Serialize as _;
+    key_package.tls_serialize_detached().unwrap()
+}
+
+/// Alice's room on a hub whose user Bob, a did_webvh user, has granted her consent.
+struct BobsKeyMaterial {
+    lane: Lane,
+    room: String,
+    alice: Member,
+    bob: Member,
+}
+
+impl BobsKeyMaterial {
+    /// Bob's credential is under `credential_type`.
+    async fn new(credential_type: u16) -> Self {
+        let l = lane(&format!("relay-km-did-webvh-{credential_type:04x}"));
+        let (status, body) = call(&l.router, signed(&l.key, "createRoom", ALICE, "{}")).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let room = body["room"].as_str().unwrap().to_string();
+        l.provider
+            .lock()
+            .unwrap()
+            .record_consent_decision(
+                &ConsentEntry {
+                    operation: ConsentOperation::Grant,
+                    requester_uri: ALICE.into(),
+                    target_uri: BOB.into(),
+                    room_uri: None,
+                    client_key_packages: Vec::new(),
+                    consent_extensions: Vec::new(),
+                },
+                super::now_unix(),
+            )
+            .unwrap();
+        Self {
+            lane: l,
+            room,
+            alice: Member::new(ALICE),
+            bob: Member::did_webvh_under(credential_type, BOB, "bob"),
+        }
+    }
+
+    fn publish(&self, key_package: &openmls::prelude::KeyPackage) {
+        self.lane
+            .provider
+            .lock()
+            .unwrap()
+            .publish_key_package("bob", &serialized(key_package), super::now_unix())
+            .unwrap();
+    }
+
+    /// The answer to Alice's request for a KeyPackage of Bob's whose leaf supports each of `credential_types`.
+    async fn ask(&self, credential_types: &[u16]) -> serde_json::Value {
+        use openmls::prelude::{CredentialType, RequiredCapabilitiesExtension};
+        let required: Vec<_> = credential_types
+            .iter()
+            .map(|code| CredentialType::Other(*code))
+            .collect();
+        let mut request = KeyMaterialRequest::minimal(ALICE, BOB).unwrap();
+        request.room_id = IdentifierUri(self.room.clone());
+        request.required_capabilities = RequiredCapabilitiesExtension::new(&[], &[], &required);
+        request.requester_signature_key = self.alice.credential.signature_key.clone();
+        request.requester_credential = self.alice.credential.credential.clone();
+        request.sign(&self.alice.signer).unwrap();
+        let request = serde_json::json!({ "request": STANDARD.encode(request.encode().unwrap()) })
+            .to_string();
+        let l = &self.lane;
+        let (status, body) = call(&l.router, signed(&l.key, "keyMaterial", ALICE, &request)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    /// The KeyPackage an answer carries, if it carries one.
+    fn served(&self, body: &serde_json::Value) -> Option<Vec<u8>> {
+        let accepted = self
+            .lane
+            .provider
+            .lock()
+            .unwrap()
+            .accepted_suites()
+            .to_vec();
         let bytes = STANDARD.decode(body["response"].as_str().unwrap()).unwrap();
-        KeyMaterialResponse::decode(&bytes, &accepted).unwrap()
-    };
-    l.provider
-        .lock()
-        .unwrap()
-        .publish_key_package("bob", &lists_credential_only, super::now_unix())
-        .unwrap();
-    let (status, body) = call(&l.router, signed(&l.key, "keyMaterial", ALICE, &request())).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        !matches!(answer(body.clone()), KeyMaterialResponse::Success { .. }),
-        "PLANT-KM-DIDWEBVH-COMPONENT: a KeyPackage not naming the record was served: {body}"
-    );
-    l.provider
-        .lock()
-        .unwrap()
-        .publish_key_package("bob", &names_the_record, super::now_unix())
-        .unwrap();
-    let (status, body) = call(&l.router, signed(&l.key, "keyMaterial", ALICE, &request())).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        matches!(
-            answer(body.clone()),
-            KeyMaterialResponse::Success { ref key_package, .. } if *key_package == names_the_record
-        ),
-        "the KeyPackage naming the record is served: {body}"
-    );
+        match KeyMaterialResponse::decode(&bytes, &accepted).unwrap() {
+            KeyMaterialResponse::Success { key_package, .. } => Some(key_package),
+            _ => None,
+        }
+    }
 }

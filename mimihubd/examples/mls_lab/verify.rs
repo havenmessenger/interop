@@ -5,12 +5,12 @@
 
 use openmls::prelude::*;
 
-use crate::DID_WEBVH;
+use crate::is_did_webvh;
 
 /// Whether `credential`, on a leaf whose signature key is `signature_key`, is a `did_webvh` credential that does not
 /// verify or does not authorize that key. Any other credential type passes: it is not this check's.
 pub(crate) fn leaf(credential: &Credential, signature_key: &[u8]) -> Result<(), String> {
-    if credential.credential_type() != CredentialType::Other(DID_WEBVH.credential_type()) {
+    if !is_did_webvh(credential) {
         return Ok(());
     }
     let decoded = mls_didwebvh::DidWebvhCredential::decode(credential.serialized_content())

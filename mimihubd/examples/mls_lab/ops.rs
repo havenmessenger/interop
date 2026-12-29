@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 use crate::{
     capabilities, commit_bundle, head_of, leaf_extensions, listed_in, resolve_app_data, text,
-    verify, Lab, Pending, DID_WEBVH, PARTICIPANT_LIST_COMPONENT, SUITE,
+    verify, Lab, Pending, DID_WEBVH_HEADS, PARTICIPANT_LIST_COMPONENT, SUITE,
 };
 
 /// The label the groupInfo answer's payload is encrypted under (protocol-07 §5.6, RFC 9420 §5.1.3).
@@ -266,7 +266,7 @@ impl Lab {
             let mut record = mls_didwebvh::DidWebvhHeads::new();
             record.insert(head);
             proposals.push(AppDataUpdateProposal::update(
-                DID_WEBVH.heads_component(),
+                DID_WEBVH_HEADS,
                 record.encode().map_err(|e| format!("{e}"))?,
             ));
         }

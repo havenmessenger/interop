@@ -9,7 +9,8 @@ use openmls::prelude::{Credential, CredentialType};
 use serde_json::Value;
 
 use super::{commit_on_records, did_webvh_leaves, join_on_records, VerifiedLeaf};
-use crate::credential::{is_successor, mimi_user_uri, verified_log, verify_log, DID_WEBVH};
+use crate::credential::{is_successor, mimi_user_uri, verified_log, verify_log};
+use crate::didwebvh_fixtures::SUGGESTED;
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!("../../tests/vectors/didwebvh/vectors.json")).unwrap()
@@ -28,7 +29,7 @@ fn text<'a>(v: &'a Value, field: &str) -> &'a str {
         .unwrap_or_else(|| panic!("{field} in {v}"))
 }
 
-/// The MLS credential carrying a vector log's `credential_tls`, under the did_webvh type this hub reads.
+/// The MLS credential carrying a vector log's `credential_tls`, under the did_webvh type the draft suggests.
 fn credential_of(vectors: &Value, log: &str) -> Credential {
     let entry = vectors["logs"]
         .as_array()
@@ -37,7 +38,7 @@ fn credential_of(vectors: &Value, log: &str) -> Credential {
         .find(|entry| entry["name"] == log)
         .unwrap_or_else(|| panic!("no log {log}"));
     Credential::new(
-        CredentialType::Other(DID_WEBVH.credential_type()),
+        CredentialType::Other(SUGGESTED),
         hex(text(entry, "credential_tls")),
     )
 }
@@ -79,7 +80,7 @@ fn the_log_vectors_verify_as_the_draft_says() {
     for entry in vectors["logs"].as_array().unwrap() {
         let name = text(entry, "name");
         let credential = Credential::new(
-            CredentialType::Other(DID_WEBVH.credential_type()),
+            CredentialType::Other(SUGGESTED),
             hex(text(entry, "credential_tls")),
         );
         let log = verify_log(&credential);
@@ -236,7 +237,7 @@ fn the_dif_logs_verify_as_the_draft_says() {
         let witness = std::fs::read(scenario.join("did-witness.json")).unwrap_or_default();
         let did_webvh = DidWebvhCredential::new(log, witness).unwrap();
         let credential = Credential::new(
-            CredentialType::Other(DID_WEBVH.credential_type()),
+            CredentialType::Other(SUGGESTED),
             did_webvh.encode().unwrap(),
         );
         let verified = verify_log(&credential).is_some();

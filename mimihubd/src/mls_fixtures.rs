@@ -51,8 +51,13 @@ impl Member {
     }
 
     /// A client whose credential is a `did_webvh` credential: a one-entry log at `example.com/<path>` authorizing this
-    /// client's key and naming `uri` in `alsoKnownAs`.
+    /// client's key and naming `uri` in `alsoKnownAs`, under the credential type the draft suggests.
     pub(crate) fn did_webvh(uri: &str, path: &str) -> Self {
+        Self::did_webvh_under(crate::didwebvh_fixtures::SUGGESTED, uri, path)
+    }
+
+    /// [`Self::did_webvh`] under `credential_type`.
+    pub(crate) fn did_webvh_under(credential_type: u16, uri: &str, path: &str) -> Self {
         let mut member = Self::new(uri);
         let key: mls_didwebvh::PublicKey = member
             .credential
@@ -64,15 +69,17 @@ impl Member {
             .bytes()
             .fold(0x5a_u8, |acc, b| acc.wrapping_mul(31).wrapping_add(b));
         let log = crate::didwebvh_fixtures::log(path, seed, &[key], &[uri]);
-        member.credential.credential =
-            crate::didwebvh_fixtures::mls_credential(&log.credential().unwrap());
+        member.credential.credential = crate::didwebvh_fixtures::mls_credential_under(
+            credential_type,
+            &log.credential().unwrap(),
+        );
         member
     }
 
-    /// The capabilities this client's leaves advertise: [`capabilities`], with the `did_webvh` credential type too when
+    /// The capabilities this client's leaves advertise: [`capabilities`], with both `did_webvh` credential types too when
     /// its credential is one.
     pub(crate) fn leaf_capabilities(&self) -> Capabilities {
-        let did_webvh = CredentialType::Other(crate::credential::DID_WEBVH.credential_type());
+        use crate::didwebvh_fixtures::{PRIVATE_USE, SUGGESTED};
         match self.credential.credential.credential_type() {
             CredentialType::Basic if !self.lists_did_webvh => capabilities(),
             _ => Capabilities::new(
@@ -80,12 +87,16 @@ impl Member {
                 Some(&[SUITE]),
                 Some(&[ExtensionType::AppDataDictionary]),
                 Some(&[ProposalType::AppDataUpdate]),
-                Some(&[CredentialType::Basic, did_webvh]),
+                Some(&[
+                    CredentialType::Basic,
+                    CredentialType::Other(SUGGESTED),
+                    CredentialType::Other(PRIVATE_USE),
+                ]),
             ),
         }
     }
 
-    /// A client with a Basic credential whose leaves list the did_webvh credential type as well, so it can be a member
+    /// A client with a Basic credential whose leaves list the did_webvh credential types as well, so it can be a member
     /// of a group with did_webvh members (RFC 9420 §7.2: every member supports every credential type in use).
     pub(crate) fn basic_listing_did_webvh(uri: &str) -> Self {
         let mut member = Self::new(uri);

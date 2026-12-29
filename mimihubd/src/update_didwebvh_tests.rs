@@ -389,7 +389,7 @@ fn a_room_listing_did_webvh_takes_a_basic_member_that_supports_it() {
     use openmls::prelude::CredentialType;
     let p = Provider::in_memory(DOMAIN).unwrap();
     let alice = Member::did_webvh(ALICE, "alice");
-    let did_webvh = CredentialType::Other(crate::credential::DID_WEBVH.credential_type());
+    let did_webvh = CredentialType::Other(crate::didwebvh_fixtures::SUGGESTED);
     let mut group = crate::didwebvh_fixtures::group_requiring(
         &alice,
         ROOM.as_bytes(),

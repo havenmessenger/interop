@@ -1032,16 +1032,19 @@ the user it is published for, and to know which provider a client belongs to. It
 
   The draft's code points contradict each other until IANA assigns them. Its IANA table asks for "TBD1 (suggested value
   0x0008)" for the credential type, and the next paragraph says "Until IANA assigns a value, implementations use the
-  suggested value 0xF013"; 0xF013 is also the suggested value of the `did_webvh_heads` component. The hub reads the
-  credential type 0x0008 and the component 0xF013, the `mls-didwebvh` crate's defaults and the values the reference
-  implementation uses, so that the implementations that run agree. A deployment sets other values, or turns the
-  credential off, in its policy's `[did_webvh]` table.
+  suggested value 0xF013"; 0xF013 is also the suggested value of the `did_webvh_heads` component. Implementations of
+  both readings run, so the hub reads the credential under either type, 0x0008 and 0xF013, and the record under the
+  component 0xF013. Members under different types may share a room, held to the same rules; MLS then asks that every
+  member list each type in use (RFC 9420 §7.2), which is for the clients to do. A deployment sets other values, or turns
+  the credential off, in its policy's `[did_webvh]` table.
 
-  A keyMaterial request that requires the `did_webvh` credential type is answered only with a KeyPackage whose leaf
+  A keyMaterial request that requires a `did_webvh` credential type is answered only with a KeyPackage whose leaf
   names the record in its `app_components`, as the draft says a provider "SHOULD return only KeyPackages whose LeafNode
-  lists both". A room that lists the type in its `required_capabilities` requires every member to support it, as RFC
-  9420 §7.2 has it; the draft's "rejecting other credential types" is the room's policy, which no room policy component
-  expresses yet, so the hub takes a member of any credential type it reads in such a room.
+  lists both". When the leaf carries a `did_webvh` credential itself, it must be under a type the request names, whatever
+  its capabilities list: a room whose members list only the other type could not take it, and a one-time KeyPackage would
+  be used up for nothing. A room that lists the type in its `required_capabilities` requires every member to support it,
+  as RFC 9420 §7.2 has it; the draft's "rejecting other credential types" is the room's policy, which no room policy
+  component expresses yet, so the hub takes a member of any credential type it reads in such a room.
 
   A tracked room is held to the draft's group rules (`mimihubd/src/didwebvh_rules.rs`). The record is the
   `did_webvh_heads` component of the GroupContext's `app_data_dictionary`, and a Commit's AppDataUpdates to it are
@@ -1061,21 +1064,24 @@ the user it is published for, and to know which provider a client belongs to. It
   room's first Commit already had to seed with its seed verified; the rule matters to a deployment that accepts
   untracked rooms, where a Commit is otherwise applied first and its seed tried after.
 
-A credential of any other type names no user, whatever its content: it is never read as if it were one of these. Where the hub must know the user (a published KeyPackage, a client a
-Commit adds, an external Commit's joiner, a renewed leaf), it is refused; a published KeyPackage is answered
-`credential-not-supported`. A renewed leaf's new credential must be "valid as a successor" to the old one "according to the
-application's policy" (RFC 9420 §5.3.1); for a Basic credential the hub's policy is exactly the same identity bytes, and for a `did_webvh` credential the same
-SCID with the old log a prefix of the new (the draft's §Successor Credentials) and the same `mimi:` URI. That last
-condition is stricter than the credential's own successor rule, and it is a MIMI rule: the participant list is keyed
-by user URI, and protocol-07 §7.5 has "the identifier for each user in participants.user ... the same across all that
-user's clients in the room", so a leaf whose URI changes under an unchanged list entry breaks that for every member.
-A user renamed in its log (same SCID, new URI) therefore leaves the room and joins again under its new URI. A leaf
-whose credential type changes (Basic to `did_webvh`, or back) is never a successor either, even when both name the same
-user: the two credentials bind a user to a key in different ways, and nothing in RFC 9420 or the draft carries one
-into the other. Such a leaf is refused with its own reason ("carries another credential type"), not as a change of
-user; a client that moves to a `did_webvh` credential leaves and joins again. The
-reference implementation's hub refuses the same change (any Update or update path that changes a leaf's user). All of this is read in one module, `mimihubd/src/credential.rs`, so
-a further credential type is added there.
+A credential of any other type names no user, whatever its content: it is never read as if it were one of these. Where
+the hub must know the user (a published KeyPackage, a client a Commit adds, an external Commit's joiner, a renewed
+leaf), it is refused; a published KeyPackage is answered `credential-not-supported`. A renewed leaf's new credential
+must be "valid as a successor" to the old one "according to the application's policy" (RFC 9420 §5.3.1); for a Basic
+credential the hub's policy is exactly the same identity bytes, and for a `did_webvh` credential the same SCID with the
+old log a prefix of the new (the draft's §Successor Credentials) and the same `mimi:` URI. That last condition is
+stricter than the credential's own successor rule, and it is a MIMI rule: the participant list is keyed by user URI, and
+protocol-07 §7.5 has "the identifier for each user in participants.user ... the same across all that user's clients in
+the room", so a leaf whose URI changes under an unchanged list entry breaks that for every member. A user renamed in its
+log (same SCID, new URI) therefore leaves the room and joins again under its new URI. A leaf whose credential type
+changes (Basic to `did_webvh`, or back) is never a successor either, even when both name the same user: the two
+credentials bind a user to a key in different ways, and nothing in RFC 9420 or the draft carries one into the other. The
+same holds between the two types a `did_webvh` credential is read under, for the same log: a client that takes no change
+of type would refuse the Commit, and be left behind in a room whose hub took it. Such a leaf is refused with its own
+reason ("carries another credential type"), not as a change of user; a client that moves to a `did_webvh` credential
+leaves and joins again. The reference implementation's hub refuses the same change (any Update or update path that
+changes a leaf's user). All of this is read in one module, `mimihubd/src/credential.rs`, so a further credential type is
+added there.
 
 <a id="div-25"></a>
 

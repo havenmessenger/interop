@@ -71,8 +71,8 @@ pub(crate) const CLIENT_OF_ANOTHER: &str =
 pub(crate) const CLIENT_CHANGES_USER: &str =
     "a client's new leaf names another user than the client's";
 pub(crate) const CLIENT_CHANGES_CREDENTIAL_TYPE: &str =
-    "a client's new leaf carries another credential type than the client's: a Basic leaf and a did_webvh leaf are \
-     not successors of each other";
+    "a client's new leaf carries another credential type than the client's: a Basic leaf and a did_webvh leaf, or two \
+     did_webvh leaves under different type values, are not successors of each other";
 pub(crate) const NOT_OWN_CLIENT: &str =
     "not-own-client: the Commit adds a further client of a listed participant that is not the committer's own";
 pub(crate) const NO_ADD_OWN_CLIENT: &str =

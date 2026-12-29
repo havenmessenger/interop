@@ -50,11 +50,11 @@
 //!
 //! `mls_lab --did-webvh` gives every member a `did_webvh` credential (draft-atwood-mls-didwebvh-credential) in place of
 //! a Basic one: a one-entry did:webvh log authorizing the member's MLS signature key and naming its user URI in
-//! `alsoKnownAs`. Its leaves then list the `did_webvh` credential type and name the `did_webvh_heads` record in their
+//! `alsoKnownAs`. Its leaves then list both `did_webvh` credential types and name the `did_webvh_heads` record in their
 //! `app_components`; `create` adds `app_components` and a record holding the creator's head to the components it is
 //! given; an `add` carries the record update with the joiner's head, or leaves it out with `"record": false`.
 //!
-//! `mls_lab --list-did-webvh` keeps Basic credentials but has every leaf list the `did_webvh` credential type and the
+//! `mls_lab --list-did-webvh` keeps Basic credentials but has every leaf list both `did_webvh` credential types and the
 //! heads record beside Basic, as a client of another provider joining a room whose members carry `did_webvh` credentials
 //! must (RFC 9420 §7.2). Listing a credential type claims the ability to validate it (RFC 9420 §5.3), so in every mode a
 //! member verifies each `did_webvh` leaf it meets (`verify.rs`): every leaf of the tree it joins, and every leaf a Commit
@@ -102,8 +102,16 @@ const PARTICIPANT_LIST_COMPONENT: u16 = 0x0022;
 const APP_COMPONENTS: u16 = 0x0001;
 /// The `safe_aad` component (mls-extensions §5): the components a member protects as safe AAD.
 const SAFE_AAD: u16 = 0x0002;
-/// The `did_webvh` code points the hub reads by default, the reference implementation's.
-const DID_WEBVH: mls_didwebvh::CodePoints = mls_didwebvh::CodePoints::DEFAULT;
+/// The credential types a `did_webvh` credential is read under, the hub's defaults: every lab client that lists the
+/// credential lists both, and a lab `did_webvh` member carries the first.
+const DID_WEBVH_TYPES: [u16; 2] = [0x0008, 0xF013];
+/// The component of the `did_webvh_heads` record, the hub's default.
+const DID_WEBVH_HEADS: u16 = 0xF013;
+
+/// Whether `credential` is a `did_webvh` credential, under either type.
+fn is_did_webvh(credential: &Credential) -> bool {
+    matches!(credential.credential_type(), CredentialType::Other(code) if DID_WEBVH_TYPES.contains(&code))
+}
 
 /// An `app_components` value naming `ids`: `ComponentID component_ids<V>`.
 fn app_components(ids: &[u16]) -> Vec<u8> {
@@ -116,7 +124,7 @@ fn app_components(ids: &[u16]) -> Vec<u8> {
 fn supported_components(lists_did_webvh: bool) -> Vec<u16> {
     let mut ids = vec![0x0022, 0x0023, 0x0024, 0x0025, 0x0027];
     if lists_did_webvh {
-        ids.push(DID_WEBVH.heads_component());
+        ids.push(DID_WEBVH_HEADS);
     }
     ids
 }
@@ -177,14 +185,14 @@ fn did_webvh_credential(uri: &str, signature_key: &[u8]) -> Result<Credential, S
     .map_err(|e| format!("{e}"))?;
     let credential = log.credential().map_err(|e| format!("{e}"))?;
     Ok(Credential::new(
-        CredentialType::Other(DID_WEBVH.credential_type()),
+        CredentialType::Other(DID_WEBVH_TYPES[0]),
         credential.encode().map_err(|e| format!("{e}"))?,
     ))
 }
 
 /// The head a `did_webvh` credential's log verifies to, as the record holds it; `None` for any other credential.
 fn head_of(credential: &Credential) -> Result<Option<mls_didwebvh::DidWebvhHead>, String> {
-    if credential.credential_type() != CredentialType::Other(DID_WEBVH.credential_type()) {
+    if !is_did_webvh(credential) {
         return Ok(None);
     }
     let decoded = mls_didwebvh::DidWebvhCredential::decode(credential.serialized_content())
@@ -268,11 +276,12 @@ impl Member {
 }
 
 /// What every leaf advertises: the suite, the app data dictionary and AppDataUpdate, Basic credentials, and the
-/// `did_webvh` credential type too for a client that lists it.
+/// `did_webvh` credential types too for a client that lists them.
 fn capabilities(lists_did_webvh: bool) -> Capabilities {
     let types = [
         CredentialType::Basic,
-        CredentialType::Other(DID_WEBVH.credential_type()),
+        CredentialType::Other(DID_WEBVH_TYPES[0]),
+        CredentialType::Other(DID_WEBVH_TYPES[1]),
     ];
     Capabilities::new(
         None,
@@ -395,7 +404,7 @@ impl Lab {
             self.heads = mls_didwebvh::DidWebvhHeads::new();
             self.heads.insert(head);
             let _ = dictionary.insert(
-                DID_WEBVH.heads_component(),
+                DID_WEBVH_HEADS,
                 self.heads.encode().map_err(|e| format!("{e}"))?,
             );
         }
@@ -409,8 +418,8 @@ impl Lab {
         // A creator that lists did_webvh names the record too, so the room can take a did_webvh member: an add cannot
         // change app_components, and a group with did_webvh members must name did_webvh_heads there.
         let mut held = held;
-        if self.list_did_webvh && !held.contains(&DID_WEBVH.heads_component()) {
-            held.push(DID_WEBVH.heads_component());
+        if self.list_did_webvh && !held.contains(&DID_WEBVH_HEADS) {
+            held.push(DID_WEBVH_HEADS);
             held.sort_unstable();
         }
         let _ = dictionary.insert(APP_COMPONENTS, app_components(&held));
@@ -489,7 +498,7 @@ impl Lab {
         ))];
         if let Some(bytes) = &record_bytes {
             proposals.push(Proposal::AppDataUpdate(Box::new(
-                AppDataUpdateProposal::update(DID_WEBVH.heads_component(), bytes.clone()),
+                AppDataUpdateProposal::update(DID_WEBVH_HEADS, bytes.clone()),
             )));
         }
         let mut stage = group
@@ -505,7 +514,7 @@ impl Lab {
         ));
         if let Some(bytes) = record_bytes {
             updater.set(openmls::component::ComponentData::from_parts(
-                DID_WEBVH.heads_component(),
+                DID_WEBVH_HEADS,
                 bytes.into(),
             ));
         }
@@ -806,7 +815,7 @@ fn heads_in(group: &MlsGroup) -> Result<Option<mls_didwebvh::DidWebvhHeads>, Str
     group
         .extensions()
         .app_data_dictionary()
-        .and_then(|extension| extension.dictionary().get(&DID_WEBVH.heads_component()))
+        .and_then(|extension| extension.dictionary().get(&DID_WEBVH_HEADS))
         .map(mls_didwebvh::DidWebvhHeads::decode)
         .transpose()
         .map_err(|e| format!("{e}"))
@@ -834,7 +843,7 @@ fn resolve_app_data<'p>(
     }
     for (component, changes) in &by_component {
         let before = updater.old_value(*component);
-        let value = if *component == DID_WEBVH.heads_component() {
+        let value = if *component == DID_WEBVH_HEADS {
             Some(resolve_heads(before, changes)?)
         } else {
             resolve_component(*component, before, changes).map_err(|e| format!("{e:?}"))?

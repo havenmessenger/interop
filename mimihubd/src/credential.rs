@@ -9,16 +9,18 @@
 //! Read today:
 //!
 //! - a Basic credential, whose identity is the user's URI;
-//! - a `did_webvh` credential (draft-atwood-mls-didwebvh-credential), whose log is verified and bound to the leaf's
-//!   signature key (§Binding to the LeafNode) by the `mls-didwebvh` crate, and whose user URI is the one `mimi:` entry
-//!   of its head DID document's `alsoKnownAs`, as the reference implementation reads it (DIV-24). The draft makes the
-//!   log's SCID the credential's identity and says nothing of a MIMI URI; and it lets the DID move to another domain
-//!   ("The DID string can change if the controller moves the DID, but the SCID cannot"), so the DID's domain is not
-//!   compared with the URI's provider.
+//! - a `did_webvh` credential (draft-atwood-mls-didwebvh-credential), under each credential type the draft gives until
+//!   IANA assigns one ([`DidWebvhPoints`]), whose log is verified and bound to the leaf's signature key (§Binding to the
+//!   LeafNode) by the `mls-didwebvh` crate, and whose user URI is the one `mimi:` entry of its head DID document's
+//!   `alsoKnownAs`, as the reference implementation reads it (DIV-24). The draft makes the log's SCID the credential's
+//!   identity and says nothing of a MIMI URI; and it lets the DID move to another domain ("The DID string can change if
+//!   the controller moves the DID, but the SCID cannot"), so the DID's domain is not compared with the
+//!   URI's provider.
 //!
 //! A credential is read together with the signature key of the leaf that carries it, because a `did_webvh` credential
 //! names its user only for a key its log authorizes.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -26,25 +28,76 @@ use mls_didwebvh::{CodePoints, DidWebvhCredential, VerifiedLog};
 use openmls::prelude::{Credential, CredentialType, ExternalSender};
 use sha2::{Digest, Sha256};
 
-/// The `did_webvh` code points the hub reads unless the deployment's policy says otherwise: the `mls-didwebvh` crate's
-/// defaults, the values the reference implementation uses (DIV-24).
-pub(crate) const DID_WEBVH: CodePoints = CodePoints::DEFAULT;
+/// The code points a `did_webvh` credential is read under: every credential type it may carry, and the component of its
+/// `did_webvh_heads` record. A leaf carries one type; which one says nothing of who the member is, but a client keeps the
+/// one it joined with ([`is_successor`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DidWebvhPoints {
+    credential_types: Cow<'static, [u16]>,
+    heads_component: u16,
+}
+
+impl DidWebvhPoints {
+    /// The code points as a deployment writes them. Refused: no credential type, one named twice, and a value the
+    /// credential or its record cannot take (reserved, already assigned, GREASE).
+    pub fn new(credential_types: Vec<u16>, heads_component: u16) -> anyhow::Result<Self> {
+        if credential_types.is_empty() {
+            anyhow::bail!("credential_types is empty, so no did_webvh credential would be read; to read none, set enabled = false");
+        }
+        for (at, code) in credential_types.iter().enumerate() {
+            CodePoints::new(*code, heads_component)?;
+            if credential_types[..at].contains(code) {
+                anyhow::bail!("credential_types names 0x{code:04x} twice");
+            }
+        }
+        Ok(Self {
+            credential_types: Cow::Owned(credential_types),
+            heads_component,
+        })
+    }
+
+    /// The credential types a `did_webvh` credential is read under.
+    pub fn credential_types(&self) -> &[u16] {
+        &self.credential_types
+    }
+
+    /// The `app_data_dictionary` component of the `did_webvh_heads` record.
+    pub fn heads_component(&self) -> u16 {
+        self.heads_component
+    }
+
+    /// Whether `credential_type` is one a `did_webvh` credential is read under.
+    pub(crate) fn names(&self, credential_type: CredentialType) -> bool {
+        matches!(credential_type, CredentialType::Other(code) if self.credential_types.contains(&code))
+    }
+}
+
+/// The `did_webvh` code points the hub reads unless the deployment's policy says otherwise (DIV-24): credential type
+/// 0x0008, which the published draft suggests, and 0xF013, the private-use value it has implementations use until IANA
+/// assigns one; the record under 0xF013. Written here and not taken from the `mls-didwebvh` crate, whose default is one
+/// type and may change with its revision.
+pub(crate) static DID_WEBVH: DidWebvhPoints = DidWebvhPoints {
+    credential_types: Cow::Borrowed(&[0x0008, 0xF013]),
+    heads_component: 0xF013,
+};
 
 /// The `did_webvh` code points this process reads, as the deployment's policy set them (`[did_webvh]`), or `None` when
 /// it does not read the credential at all. Set once, at startup, before any credential is read.
-static CONFIGURED: OnceLock<Option<CodePoints>> = OnceLock::new();
+static CONFIGURED: OnceLock<Option<DidWebvhPoints>> = OnceLock::new();
 
 /// Set the `did_webvh` code points this process reads (`None`: it reads no `did_webvh` credential). Called once at
 /// startup from the policy; a second call is refused, so the reading never changes while the hub runs.
-pub fn configure_did_webvh(points: Option<CodePoints>) -> anyhow::Result<()> {
+pub fn configure_did_webvh(points: Option<DidWebvhPoints>) -> anyhow::Result<()> {
     CONFIGURED
         .set(points)
         .map_err(|_| anyhow::anyhow!("the did_webvh code points are set once, at startup"))
 }
 
 /// The `did_webvh` code points this process reads: as configured, else [`DID_WEBVH`].
-pub(crate) fn did_webvh() -> Option<CodePoints> {
-    *CONFIGURED.get().unwrap_or(&Some(DID_WEBVH))
+pub(crate) fn did_webvh() -> Option<&'static DidWebvhPoints> {
+    CONFIGURED
+        .get()
+        .map_or(Some(&DID_WEBVH), |configured| configured.as_ref())
 }
 
 /// Whether this hub reads credentials of `credential`'s type at all: one it does not read names no user, whatever it
@@ -65,14 +118,10 @@ fn kind(credential: &Credential) -> Option<Kind> {
 }
 
 /// [`kind`] under `points`, the `did_webvh` code points read (`None`: none).
-fn kind_under(credential: &Credential, points: Option<CodePoints>) -> Option<Kind> {
+fn kind_under(credential: &Credential, points: Option<&DidWebvhPoints>) -> Option<Kind> {
     match credential.credential_type() {
         CredentialType::Basic => Some(Kind::Basic),
-        CredentialType::Other(code)
-            if points.is_some_and(|points| code == points.credential_type()) =>
-        {
-            Some(Kind::DidWebvh)
-        }
+        code if points.is_some_and(|points| points.names(code)) => Some(Kind::DidWebvh),
         _ => None,
     }
 }
@@ -99,12 +148,15 @@ pub(crate) fn user_uri(credential: &Credential, signature_key: &[u8]) -> Option<
 }
 
 /// Whether a client's leaf may carry `new` in place of `old` (RFC 9420 §5.3.1, "valid as a successor ... according to
-/// the application's policy"), each with its leaf's signature key: both are of the same type this hub reads, and name
-/// the same user.
+/// the application's policy"), each with its leaf's signature key: both are of the same credential type, one this hub
+/// reads, and name the same user.
 ///
 /// - Basic: the same identity bytes, exactly, as the group's clients require.
 /// - `did_webvh`: the same SCID with the old log a prefix of the new (§Successor Credentials), the new log authorizing
-///   the new key, and the same `mimi:` URI, so a renewed leaf cannot rebind its client to another user.
+///   the new key, and the same `mimi:` URI, so a renewed leaf cannot rebind its client to another user. The same log
+///   under another of the types a `did_webvh` credential is read under is another credential type to MLS, and no
+///   successor: a client that holds a change of type to be none refuses the Commit, and would be left behind in a room
+///   whose hub took it.
 ///
 /// The `mimi:` URI condition is stricter than the credential's own successor rule, on purpose, and it is a MIMI rule,
 /// not a credential rule. The participant list is keyed by user URI, and protocol-07 §7.5 has every client of a user
@@ -114,6 +166,9 @@ pub(crate) fn user_uri(credential: &Credential, signature_key: &[u8]) -> Option<
 /// (same SCID, new URI) is not a successor here: it leaves the room and joins again under its new URI. Do not relax
 /// this to `mls_didwebvh::rules::is_valid_successor` alone.
 pub(crate) fn is_successor(old: (&Credential, &[u8]), new: (&Credential, &[u8])) -> bool {
+    if old.0.credential_type() != new.0.credential_type() {
+        return false;
+    }
     match (kind(old.0), kind(new.0)) {
         (Some(Kind::Basic), Some(Kind::Basic)) => {
             old.0.serialized_content() == new.0.serialized_content()
@@ -132,10 +187,11 @@ pub(crate) fn is_successor(old: (&Credential, &[u8]), new: (&Credential, &[u8]))
     }
 }
 
-/// Whether `new` is of another credential type than `old`, both read: a Basic leaf and a `did_webvh` leaf are never
-/// successors of each other ([`is_successor`]), whatever user each names.
+/// Whether `new` is of another credential type than `old`, both read: a Basic leaf and a `did_webvh` leaf, or two
+/// `did_webvh` leaves under different types, are never successors of each other ([`is_successor`]), whatever user each
+/// names.
 pub(crate) fn changes_type(old: &Credential, new: &Credential) -> bool {
-    matches!((kind(old), kind(new)), (Some(before), Some(after)) if before != after)
+    is_read(old) && is_read(new) && old.credential_type() != new.credential_type()
 }
 
 /// The user a Commit's added client belongs to, in canonical form: the user its KeyPackage's credential names for the
@@ -167,7 +223,7 @@ pub(crate) fn names_hub(credential: &Credential, domain: &str) -> bool {
         })
 }
 
-/// Whether `credential` is of the `did_webvh` type this hub reads.
+/// Whether `credential` is of a `did_webvh` type this hub reads.
 pub(crate) fn is_did_webvh(credential: &Credential) -> bool {
     kind(credential) == Some(Kind::DidWebvh)
 }

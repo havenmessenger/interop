@@ -10,6 +10,17 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 - mimihubd: the client lane's `invalidProposal` answer names the proposals at fault in `proposals`, as the wire's does. A
   client learns which one its Commit left out, or which one the hub no longer holds. A client that reads only
   `description` is unaffected.
+- mimihubd: a `did_webvh` credential is read under both credential types in use until IANA assigns one, 0x0008 and
+  0xF013. Members under either may share a room, and a client keeps the type it joined with: a new leaf that carries the
+  same log under the other type is refused as a change of credential type. A keyMaterial request that names one type
+  is not answered with a KeyPackage whose credential is under the other (DIV-24).
+
+### Changed
+- mimihubd: the policy file's `[did_webvh]` table lists the credential types, `credential_types = [0x0008, 0xF013]`, in
+  place of the one `credential_type`. **Before you upgrade:** a policy file with `credential_type` stops the start until
+  the line is replaced or taken out; without it both types are read.
+- mimihubd: as a library, `configure_did_webvh` takes the new `DidWebvhPoints`, a list of credential types and the
+  record's component, and `DidWebvhPolicy::code_points` returns it.
 
 ### Fixed
 - mimihubd: a room takes its next Commit when more is held about one device or one user than one Commit can carry. Two

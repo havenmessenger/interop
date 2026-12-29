@@ -16,7 +16,7 @@ use openmls_traits::OpenMlsProvider;
 use serde_json::{json, Value};
 
 use crate::tests::{bytes, ok, refusal, room_of_two, send, ALICE, BOB, CAROL, ROOM};
-use crate::{did_webvh_credential, Lab, Member, APP_COMPONENTS, DID_WEBVH};
+use crate::{did_webvh_credential, Lab, Member, APP_COMPONENTS, DID_WEBVH_HEADS, DID_WEBVH_TYPES};
 
 const DAVE: &str = "mimi://d.example/u/dave";
 
@@ -333,7 +333,9 @@ fn join_from_other_lab(fleet: &mut Lab, other: &mut Lab) -> Result<Value, String
             .expect("valid");
     let listed = key_package.leaf_node().capabilities().credentials();
     assert!(listed.contains(&CredentialType::Basic));
-    assert!(listed.contains(&CredentialType::Other(DID_WEBVH.credential_type())));
+    assert!(DID_WEBVH_TYPES
+        .iter()
+        .all(|code| listed.contains(&CredentialType::Other(*code))));
     fleet.fetched.insert(BOB.to_string(), key_package);
     let add = ok(
         fleet,
@@ -552,7 +554,7 @@ fn a_room_made_by_a_listing_lab_takes_a_did_webvh_member() {
         mimi_core::app_components::decode_component_ids(&value).expect("component ids")
     };
     assert!(
-        named(&fleet).contains(&DID_WEBVH.heads_component()),
+        named(&fleet).contains(&DID_WEBVH_HEADS),
         "PLANT-NO-HEADS-COMPONENT: the listing lab's room does not name did_webvh_heads: {:?}",
         named(&fleet)
     );
@@ -561,5 +563,5 @@ fn a_room_made_by_a_listing_lab_takes_a_did_webvh_member() {
 
     let mut plain = Lab::new(false);
     alice_alone(&mut plain);
-    assert!(!named(&plain).contains(&DID_WEBVH.heads_component()));
+    assert!(!named(&plain).contains(&DID_WEBVH_HEADS));
 }

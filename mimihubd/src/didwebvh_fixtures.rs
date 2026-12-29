@@ -10,12 +10,24 @@ use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::credential::DID_WEBVH;
+/// The credential type the draft suggests, under which a fixture's `did_webvh` credential is made unless a test names
+/// another.
+pub(crate) const SUGGESTED: u16 = 0x0008;
+/// The private-use credential type the draft has implementations use until IANA assigns one.
+pub(crate) const PRIVATE_USE: u16 = 0xF013;
 
-/// An MLS credential of the `did_webvh` type this hub reads, carrying `credential`.
+/// An MLS credential of the `did_webvh` type the draft suggests, carrying `credential`.
 pub(crate) fn mls_credential(credential: &DidWebvhCredential) -> Credential {
+    mls_credential_under(SUGGESTED, credential)
+}
+
+/// An MLS credential of type `credential_type` carrying `credential`.
+pub(crate) fn mls_credential_under(
+    credential_type: u16,
+    credential: &DidWebvhCredential,
+) -> Credential {
     Credential::new(
-        CredentialType::Other(DID_WEBVH.credential_type()),
+        CredentialType::Other(credential_type),
         credential.encode().unwrap(),
     )
 }
@@ -251,7 +263,7 @@ pub(crate) fn app_components(ids: &[u16]) -> Vec<u8> {
 
 /// The record's component ID.
 pub(crate) fn heads() -> u16 {
-    DID_WEBVH.heads_component()
+    crate::credential::DID_WEBVH.heads_component()
 }
 
 /// The head a member's did_webvh credential carries, as the record holds it.

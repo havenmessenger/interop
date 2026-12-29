@@ -36,11 +36,12 @@
 //! operator_consent_test_users = []
 //!
 //! # The did_webvh credential (draft-atwood-mls-didwebvh-credential, DIVERGENCES DIV-24): whether this hub reads it, and
-//! # the code points it reads it under until IANA assigns them. Defaults: on, credential type 0x0008, record component
-//! # 0xF013 (the reference implementation's). Every member of a room must use the same values.
+//! # the code points it reads it under until IANA assigns them: every credential type it may carry, and the record's
+//! # component. Defaults: on, credential types 0x0008 and 0xF013, record component 0xF013. The members of a room must
+//! # list every type in use there, and use one record component.
 //! [did_webvh]
 //! enabled = true
-//! credential_type = 0x0008
+//! credential_types = [0x0008, 0xF013]
 //! heads_component = 0xF013
 //! ```
 //!
@@ -87,36 +88,36 @@ pub enum UntrackedRooms {
 }
 
 /// The did_webvh credential: whether the hub reads it, and the code points it reads it under (DIV-24).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DidWebvhPolicy {
     /// Off: a did_webvh credential is a type the hub does not read, and its record a component it has no rule for.
     pub enabled: bool,
-    /// The credential type it is read under.
-    pub credential_type: u16,
+    /// The credential types it is read under: at least one, none twice.
+    pub credential_types: Vec<u16>,
     /// The `app_data_dictionary` component of its `did_webvh_heads` record.
     pub heads_component: u16,
 }
 
 impl Default for DidWebvhPolicy {
     fn default() -> Self {
-        let points = mls_didwebvh::CodePoints::DEFAULT;
+        let points = &crate::credential::DID_WEBVH;
         Self {
             enabled: true,
-            credential_type: points.credential_type(),
+            credential_types: points.credential_types().to_vec(),
             heads_component: points.heads_component(),
         }
     }
 }
 
 impl DidWebvhPolicy {
-    /// The code points the hub reads the credential under, `None` when it is off; values the credential cannot take
-    /// (reserved, already assigned, GREASE) are refused.
-    pub fn code_points(&self) -> anyhow::Result<Option<mls_didwebvh::CodePoints>> {
+    /// The code points the hub reads the credential under, `None` when it is off; a list and values the credential
+    /// cannot take ([`crate::DidWebvhPoints::new`]) are refused.
+    pub fn code_points(&self) -> anyhow::Result<Option<crate::DidWebvhPoints>> {
         if !self.enabled {
             return Ok(None);
         }
-        mls_didwebvh::CodePoints::new(self.credential_type, self.heads_component)
+        crate::DidWebvhPoints::new(self.credential_types.clone(), self.heads_component)
             .map(Some)
             .map_err(|e| anyhow::anyhow!("[did_webvh]: {e}"))
     }
@@ -237,8 +238,9 @@ impl HubPolicy {
             self.operator_consent_test_users.len(),
             if self.did_webvh.enabled {
                 format!(
-                    "0x{:04x}/0x{:04x}",
-                    self.did_webvh.credential_type, self.did_webvh.heads_component
+                    "{}/0x{:04x}",
+                    hex_list(&self.did_webvh.credential_types),
+                    self.did_webvh.heads_component
                 )
             } else {
                 "off".to_owned()
@@ -247,10 +249,10 @@ impl HubPolicy {
     }
 }
 
-fn hex_list(suites: &[u16]) -> String {
-    suites
+fn hex_list(values: &[u16]) -> String {
+    values
         .iter()
-        .map(|suite| format!("0x{suite:04x}"))
+        .map(|value| format!("0x{value:04x}"))
         .collect::<Vec<_>>()
         .join(",")
 }

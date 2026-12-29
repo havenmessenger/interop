@@ -19,7 +19,8 @@ use openmls::prelude::{Credential, CredentialType};
 use serde_json::Value;
 
 use super::{commit_on_records, did_webvh_leaves, join_on_records};
-use crate::credential::{is_successor, mimi_user_uri, verified_log, verify_log, DID_WEBVH};
+use crate::credential::{is_successor, mimi_user_uri, verified_log, verify_log};
+use crate::didwebvh_fixtures::SUGGESTED;
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!("../../tests/vectors/didwebvh/vectors.json")).unwrap()
@@ -43,7 +44,7 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 fn did_webvh(content: Vec<u8>) -> Credential {
-    Credential::new(CredentialType::Other(DID_WEBVH.credential_type()), content)
+    Credential::new(CredentialType::Other(SUGGESTED), content)
 }
 
 fn credential_of(vectors: &Value, log: &str) -> Credential {

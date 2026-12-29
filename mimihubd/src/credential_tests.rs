@@ -1,7 +1,9 @@
 use openmls::prelude::{BasicCredential, Credential, CredentialType};
 
-use super::{is_successor, stated_uri, user_uri, VerifiedLogs, DID_WEBVH};
-use crate::didwebvh_fixtures::{log, mls_credential, PortableLog};
+use super::{is_successor, stated_uri, user_uri, DidWebvhPoints, VerifiedLogs, DID_WEBVH};
+use crate::didwebvh_fixtures::{
+    log, mls_credential, mls_credential_under, PortableLog, PRIVATE_USE, SUGGESTED,
+};
 
 const ALICE: &str = "mimi://example.com/u/alice";
 /// A signature key no credential here authorizes, for Basic credentials (which bind none).
@@ -96,19 +98,26 @@ fn a_did_webvh_credential_names_a_user_only_by_exactly_one_mimi_uri() {
     );
 }
 
-/// A did_webvh credential is read only under the credential type this hub reads for it, and a log that does not verify
-/// names no one.
+/// A did_webvh credential names its user under each credential type this hub reads for it and under no other, and a log
+/// that does not verify names no one. Revert check: read the first type only, and Alice is not named under 0xF013.
 #[test]
 fn a_did_webvh_credential_names_no_one_under_another_type_or_with_a_broken_log() {
     let did_webvh = log("alice", 1, &[DEVICE], &[ALICE]).credential().unwrap();
-    let under_another_type =
-        Credential::new(CredentialType::Other(0xF013), did_webvh.encode().unwrap());
-    assert_ne!(DID_WEBVH.credential_type(), 0xF013);
-    assert_eq!(user_uri(&under_another_type, &DEVICE), None);
+    for read in [SUGGESTED, PRIVATE_USE] {
+        assert_eq!(
+            user_uri(&mls_credential_under(read, &did_webvh), &DEVICE).as_deref(),
+            Some(ALICE),
+            "PLANT-DIDWEBVH-TYPES-READ: 0x{read:04x}"
+        );
+    }
+    assert_eq!(
+        user_uri(&mls_credential_under(0xF0AA, &did_webvh), &DEVICE),
+        None
+    );
     let mut content = did_webvh.encode().unwrap();
     let at = content.len() / 2;
     content[at] ^= 0x01;
-    let broken = Credential::new(CredentialType::Other(DID_WEBVH.credential_type()), content);
+    let broken = Credential::new(CredentialType::Other(SUGGESTED), content);
     assert_eq!(
         user_uri(&broken, &DEVICE),
         None,
@@ -343,23 +352,25 @@ fn no_other_module_reads_a_credential() {
     );
 }
 
-/// The did_webvh code points the linked mls-didwebvh crate defaults to: credential type 0x0008 and record component
-/// 0xF013. The draft asks IANA for "TBD1 (suggested value 0x0008)" and has implementations "use the suggested value
-/// 0xF013" until IANA assigns one; the crate, and the implementation built on it, use 0x0008. A new revision that
-/// changes either is a deliberate change of what this hub interoperates with.
+/// The did_webvh code points this hub reads by default: both credential types the draft gives, "TBD1 (suggested value
+/// 0x0008)" and the "suggested value 0xF013" it has implementations use until IANA assigns one, and the record under
+/// 0xF013. What the linked mls-didwebvh crate defaults to is among them, so a client built on it is read, and a new
+/// revision of the crate changes nothing here. Dropping one is a deliberate change of what this hub interoperates with.
 #[test]
-fn the_did_webvh_crate_gives_its_code_points() {
+fn both_of_the_drafts_did_webvh_types_are_read_by_default() {
+    assert_eq!(DID_WEBVH.credential_types(), [0x0008, 0xF013]);
+    assert_eq!(DID_WEBVH.heads_component(), 0xF013);
     let points = mls_didwebvh::CodePoints::DEFAULT;
-    assert_eq!(
-        (points.credential_type(), points.heads_component()),
-        (0x0008, 0xF013)
-    );
-    assert_eq!(DID_WEBVH, points, "the hub reads the crate's code points");
+    assert!(DID_WEBVH
+        .credential_types()
+        .contains(&points.credential_type()));
+    assert_eq!(DID_WEBVH.heads_component(), points.heads_component());
 }
 
-/// The code points a did_webvh credential is read under are the configured ones: a credential under another type is
-/// read when that type is configured and not under the default, and none is read when did_webvh is off. Revert check:
-/// read under the default whatever is configured, and the credential under 0xF0AA is not read.
+/// The code points a did_webvh credential is read under are the configured ones, every type among them: a credential
+/// under another type is read when that type is configured and not under the default, a default type left out is not
+/// read, and none is read when did_webvh is off. Revert check: read under the default whatever is configured, and the
+/// credential under 0xF0AA is not read.
 #[test]
 fn a_did_webvh_credential_is_read_under_the_configured_code_points() {
     let content = log("alice", 1, &[DEVICE], &[ALICE])
@@ -368,14 +379,15 @@ fn a_did_webvh_credential_is_read_under_the_configured_code_points() {
         .encode()
         .unwrap();
     let under_f0aa = Credential::new(CredentialType::Other(0xF0AA), content.clone());
-    let configured = mls_didwebvh::CodePoints::new(0xF0AA, 0xF0AB).unwrap();
+    let under_default = mls_credential(&log("alice", 1, &[DEVICE], &[ALICE]).credential().unwrap());
+    let configured = DidWebvhPoints::new(vec![0xF0AC, 0xF0AA], 0xF0AB).unwrap();
     assert_eq!(
-        super::kind_under(&under_f0aa, Some(configured)),
+        super::kind_under(&under_f0aa, Some(&configured)),
         Some(super::Kind::DidWebvh),
         "PLANT-CONFIGURED-POINTS: a credential under the configured type was not read"
     );
-    assert_eq!(super::kind_under(&under_f0aa, Some(DID_WEBVH)), None);
-    let under_default = mls_credential(&log("alice", 1, &[DEVICE], &[ALICE]).credential().unwrap());
+    assert_eq!(super::kind_under(&under_default, Some(&configured)), None);
+    assert_eq!(super::kind_under(&under_f0aa, Some(&DID_WEBVH)), None);
     assert_eq!(
         super::kind_under(&under_default, None),
         None,

@@ -27,7 +27,7 @@ pub mod client_lane_relay;
 pub mod client_lane_rooms;
 pub mod consent_delivery;
 mod credential;
-pub use credential::configure_did_webvh;
+pub use credential::{configure_did_webvh, DidWebvhPoints};
 mod app_components_update;
 pub mod clean_stop;
 pub mod client_ca_domains;
@@ -2433,6 +2433,10 @@ mod key_package_user_tests;
 #[cfg(test)]
 #[path = "hosted_untracked_tests.rs"]
 mod hosted_untracked_tests;
+
+#[cfg(test)]
+#[path = "did_webvh_types_tests.rs"]
+mod did_webvh_types_tests;
 
 #[cfg(test)]
 #[path = "update_didwebvh_tests.rs"]

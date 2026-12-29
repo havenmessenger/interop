@@ -65,34 +65,37 @@ fn each_field_is_read() {
     );
     assert_eq!(
         policy.describe(),
-        "mls_ciphersuites=0x0001 identifier_discovery=enrolled require_nonce_on_key_material=true external_commit_when_unset=deny untracked_rooms=accept consent_provider_grants=true consent_denial_notifies=true consent_revoke_notifies=true consent_kept_at_opt_out=true consent_request_days=7 operator_consent_test_users=2 did_webvh=0x0008/0xf013"
+        "mls_ciphersuites=0x0001 identifier_discovery=enrolled require_nonce_on_key_material=true external_commit_when_unset=deny untracked_rooms=accept consent_provider_grants=true consent_denial_notifies=true consent_revoke_notifies=true consent_kept_at_opt_out=true consent_request_days=7 operator_consent_test_users=2 did_webvh=0x0008,0xf013/0xf013"
     );
 }
 
-/// The `[did_webvh]` table: the reference implementation's code points by default; other values, or off, as written.
-/// Revert check: read the code points from the defaults whatever the table says, and the written ones are not used.
+/// The `[did_webvh]` table: both credential types and the record's component by default; other values, or off, as
+/// written. Revert check: read the code points from the defaults whatever the table says, and the written ones are not
+/// used.
 #[test]
 fn the_did_webvh_table_is_read() {
     let drafts = HubPolicy::default().did_webvh;
     assert_eq!(
         drafts.code_points().unwrap(),
-        Some(mls_didwebvh::CodePoints::DEFAULT)
+        Some(crate::credential::DID_WEBVH.clone())
     );
     let written = HubPolicy::parse(
         r#"
         [did_webvh]
-        credential_type = 0xF013
+        credential_types = [0xF0AA, 0x0008]
         heads_component = 0xF014
         "#,
     )
     .unwrap();
     let points = written.did_webvh.code_points().unwrap().unwrap();
     assert_eq!(
-        (points.credential_type(), points.heads_component()),
-        (0xF013, 0xF014),
+        (points.credential_types(), points.heads_component()),
+        (&[0xF0AA, 0x0008][..], 0xF014),
         "PLANT-POLICY-DIDWEBVH-POINTS: the table's code points were not read"
     );
-    assert!(written.describe().ends_with("did_webvh=0xf013/0xf014"));
+    assert!(written
+        .describe()
+        .ends_with("did_webvh=0xf0aa,0x0008/0xf014"));
     let off = HubPolicy::parse("[did_webvh]\nenabled = false\n").unwrap();
     assert_eq!(
         off.did_webvh.code_points().unwrap(),
@@ -114,8 +117,12 @@ fn a_policy_that_is_not_what_was_meant_is_refused() {
         "consent_request_days = 0",
         "mls_ciphersuites = [0x0001, 0xbeef]",
         "mls_ciphersuites = \"0x0001\"",
-        // A credential type RFC 9420 assigns (x509), a GREASE component, and a key the table does not have.
-        "[did_webvh]\ncredential_type = 0x0002",
+        // No credential type, one RFC 9420 assigns (x509) beside one that may be used, one named twice, a GREASE
+        // component, and keys the table does not have: the one-type key of 0.2.0 among them.
+        "[did_webvh]\ncredential_types = []",
+        "[did_webvh]\ncredential_types = [0x0008, 0x0002]",
+        "[did_webvh]\ncredential_types = [0x0008, 0xF013, 0x0008]",
+        "[did_webvh]\ncredential_type = 0x0008",
         "[did_webvh]\nheads_component = 0x0A0A",
         "[did_webvh]\ncredential = 0x0008",
     ] {

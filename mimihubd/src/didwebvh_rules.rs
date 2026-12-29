@@ -241,9 +241,12 @@ pub(crate) fn check_external_senders(context: &GroupContext) -> Result<(), &'sta
 
 /// Whether a KeyPackage meets a keyMaterial request's `required` capabilities as the draft reads them for `did_webvh`
 /// ("a provider answering a request that requires the `did_webvh` credential type MAY treat it as also requiring the
-/// component, and SHOULD return only KeyPackages whose LeafNode lists both"): when `required` names the `did_webvh`
-/// credential type, the leaf's `app_components` names `did_webvh_heads`. Any other request is not narrowed. The rest of
-/// what a request requires is `mimi_core::gate::keypackage_meets`'s.
+/// component, and SHOULD return only KeyPackages whose LeafNode lists both"): when `required` names a `did_webvh`
+/// credential type, either of those this hub reads, the leaf's `app_components` names `did_webvh_heads`. And a leaf that
+/// carries a `did_webvh` credential itself carries it under a type `required` names: the types a room asks for are those
+/// its members are held to list, so one under the other type could not be added there (RFC 9420 §7.2), and a one-time
+/// KeyPackage would be used up for nothing. Any other request is not narrowed. The rest of what a request requires is
+/// `mimi_core::gate::keypackage_meets`'s.
 pub(crate) fn key_package_meets(
     key_package: &[u8],
     required: &openmls::prelude::RequiredCapabilitiesExtension,
@@ -252,8 +255,11 @@ pub(crate) fn key_package_meets(
     let Some(points) = credential::did_webvh() else {
         return true;
     };
-    let did_webvh = openmls::prelude::CredentialType::Other(points.credential_type());
-    if !required.credential_types().contains(&did_webvh) {
+    if !required
+        .credential_types()
+        .iter()
+        .any(|required| points.names(*required))
+    {
         return true;
     }
     let Ok(Ok(key_package)) = std::panic::catch_unwind(|| {
@@ -268,6 +274,10 @@ pub(crate) fn key_package_meets(
     ) else {
         return false;
     };
+    let carried = key_package.leaf_node().credential().credential_type();
+    if points.names(carried) && !required.credential_types().contains(&carried) {
+        return false;
+    }
     key_package
         .leaf_node()
         .extensions()
