@@ -159,8 +159,11 @@ check the request's signature before forwarding: the target provider does (DIV-6
 
 **A room on another hub**, as this provider's users see it (`mimihubd/src/follower.rs`): a Welcome its hub sends is
 queued for each user here whose published KeyPackage it names and makes that user a member of the room here; what
-the hub sends after that (Commits, proposals, application messages) is queued, as its MLSMessage without the
-FanoutMessage's tail, for every member here, in arrival order. A message for a room with no member here is refused
+the hub sends after that (Commits, proposals, application messages) is queued, as its MLSMessage, for every member
+here, in arrival order. The proposals in a FanoutMessage's tail follow it, each as a message of its own: a proposal's
+`moreProposals`, and a Commit's `externalProposals`, which are of the epoch the Commit begins. A member gets the whole
+set or none of it. A list that does not read, or holds anything but proposals, is refused with `400` and nothing of
+the request is delivered. A message for a room with no member here is refused
 with `404` and the problem `no-local-member` (DIV-16). A FanoutMessage already delivered for the room is answered
 `201` and not delivered again, whether the hub resends the same body (§5.5) or the same message with another
 timestamp.

@@ -14,6 +14,7 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
   0xF013. Members under either may share a room, and a client keeps the type it joined with: a new leaf that carries the
   same log under the other type is refused as a change of credential type. A keyMaterial request that names one type
   is not answered with a KeyPackage whose credential is under the other (DIV-24).
+- mimi-core: `FanoutMessage::messages` gives every MLSMessage a client is to be handed.
 
 ### Changed
 - mimihubd: the policy file's `[did_webvh]` table lists the credential types, `credential_types = [0x0008, 0xF013]`, in
@@ -23,6 +24,10 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
   record's component, and `DidWebvhPolicy::code_points` returns it.
 
 ### Fixed
+- mimihubd: a user in a room on another hub gets every proposal the room's hub sends in one message. Of a leave, which is
+  two proposals, only the first was handed on, so the user's client could not follow the Commit that takes the leave in.
+  The proposals a hub staples to an external Commit are handed on too, after the Commit. A `notify` whose list of
+  proposals does not read, or holds anything else, is refused.
 - mimihubd: a room takes its next Commit when more is held about one device or one user than one Commit can carry. Two
   devices of a user leaving at once, a leave sent twice, or a device that renewed its leaf and then left stopped every
   Commit in the room for up to 15 minutes (DIV-10).

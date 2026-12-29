@@ -1,19 +1,26 @@
 //! A room on another hub, as this provider's users see it: a Welcome from its hub makes the user it names a member, and
-//! what the hub fans out after that reaches the member, once, without the FanoutMessage's tail.
+//! what the hub fans out after that reaches the member, once, each MLSMessage by itself.
 
 use axum::{
     body::Body,
     http::{Request, StatusCode},
     Extension, Router,
 };
+use mimi_core::participant_list::{
+    encode_participant_list_data, encode_participant_list_update, ParticipantListData,
+    ParticipantListUpdate, UserRolePair,
+};
 use mimi_core::protocol_wire::FanoutMessage;
+use openmls::prelude::{tls_codec::Serialize as _, AppDataUpdateOperation};
 use tower::ServiceExt;
 
 use super::notify_welcome_tests::welcome_adding;
 use super::now_unix;
 use super::tests::{app, real_keypackage_for, real_mls_envelope_bytes};
 use crate::http::SharedProvider;
+use crate::mls_fixtures::{add_and_join, add_commit, Member};
 use crate::peer::{PeerCert, PeerIdentity};
+use crate::room_tree::PARTICIPANT_LIST_COMPONENT;
 use crate::tls::certs_from_pem;
 use crate::tls::tests::{issue, make_ca};
 
@@ -243,4 +250,114 @@ async fn a_welcome_then_a_message_in_one_body_reach_the_new_member() {
     let body = concatenated(&[welcome, FanoutMessage::application(2, &message)]);
     assert_eq!(notify_body(&router, body).await, StatusCode::CREATED);
     assert_eq!(messages(&p, "bob"), [message]);
+}
+
+/// Alice's room with Bob in it, and Bob's leave: the Remove of his leaf and the participant-list change that takes his
+/// user off the list, as the two MLSMessage proposals his client sends.
+fn a_leave() -> [Vec<u8>; 2] {
+    let alice = Member::new("mimi://other.example/u/alice");
+    let bob = Member::new("mimi://other.example/u/bob");
+    let list = ParticipantListData {
+        participants: [("alice", 2), ("bob", 3)]
+            .map(|(user, role_index)| UserRolePair {
+                user_uri: format!("mimi://other.example/u/{user}"),
+                role_index,
+            })
+            .to_vec(),
+    };
+    let mut group = alice.create_group_with(
+        ROOM.as_bytes(),
+        &[(
+            PARTICIPANT_LIST_COMPONENT,
+            encode_participant_list_data(&list).unwrap(),
+        )],
+    );
+    let mut bobs = add_and_join(&mut group, &alice, &bob);
+    let remove = bobs.leave_group(&bob.provider, &bob.signer).unwrap();
+    let off_the_list = encode_participant_list_update(&ParticipantListUpdate {
+        removed_indices: vec![1],
+        ..Default::default()
+    })
+    .unwrap();
+    let (change, _reference) = bobs
+        .propose_app_data_update(
+            &bob.provider,
+            &bob.signer,
+            PARTICIPANT_LIST_COMPONENT,
+            AppDataUpdateOperation::Update(off_the_list.into()),
+        )
+        .unwrap();
+    [remove, change].map(|proposal| proposal.tls_serialize_detached().unwrap())
+}
+
+/// A leave reaches a member here whole: each of its proposals as a message of its own, in the bundle's order, exactly its
+/// bytes, whichever of them comes first. The Commit that takes it in names them all.
+/// Revert check: hand on the first proposal alone.
+#[tokio::test]
+async fn every_proposal_of_a_leave_reaches_the_member() {
+    let [remove, change] = a_leave();
+    for (first, second) in [(&remove, &change), (&change, &remove)] {
+        let (router, p) = app();
+        bob_is_welcomed(&router, &p).await;
+        let leave = FanoutMessage::proposal(2, first, std::slice::from_ref(second)).unwrap();
+        assert_eq!(notify(&router, &leave).await, StatusCode::CREATED);
+        assert_eq!(notify(&router, &leave).await, StatusCode::CREATED);
+        assert_eq!(
+            messages(&p, "bob"),
+            [first.clone(), second.clone()],
+            "PLANT-FOLLOW-WHOLE-LEAVE: the member lacks a proposal the next Commit names"
+        );
+    }
+}
+
+/// The proposals a hub staples to an external Commit are of the epoch that Commit begins (§5.5), so they come after it.
+/// Revert check: leave a Commit's tail out.
+#[tokio::test]
+async fn the_proposals_stapled_to_a_commit_follow_it() {
+    let (router, p) = app();
+    bob_is_welcomed(&router, &p).await;
+    let [remove, change] = a_leave();
+    let (alice, carol) = (
+        Member::new("mimi://other.example/u/alice"),
+        Member::new("mimi://other.example/u/carol"),
+    );
+    let mut group = alice.create_group(ROOM.as_bytes());
+    let (commit, _, _) = add_commit(&mut group, &alice, &[&carol]);
+    let mut stapled = FanoutMessage::commit(2, &commit);
+    stapled.message_and_tail.truncate(commit.len());
+    let list = FanoutMessage::proposal(2, &remove, &[remove.clone(), change.clone()]).unwrap();
+    stapled
+        .message_and_tail
+        .extend_from_slice(&list.message_and_tail[remove.len()..]);
+    assert_eq!(notify(&router, &stapled).await, StatusCode::CREATED);
+    assert_eq!(
+        messages(&p, "bob"),
+        [commit, remove, change],
+        "PLANT-FOLLOW-STAPLED: the Commit alone, or not first"
+    );
+}
+
+/// A list that does not read, or holds an application message, which has a frank of its own to carry, refuses the message
+/// whole, and nothing notes it as taken: the leave sent well is delivered.
+/// Revert check: measure the list and do not read it, and the first proposal is delivered alone.
+#[tokio::test]
+async fn a_leave_whose_list_does_not_read_is_refused_whole() {
+    let (router, p) = app();
+    bob_is_welcomed(&router, &p).await;
+    let [remove, change] = a_leave();
+    for entry in [
+        change[..change.len() - 1].to_vec(),
+        real_mls_envelope_bytes(),
+    ] {
+        let broken = FanoutMessage::proposal(2, &remove, &[entry]).unwrap();
+        assert_eq!(
+            notify(&router, &broken).await,
+            StatusCode::BAD_REQUEST,
+            "PLANT-FOLLOW-BROKEN-LIST"
+        );
+        assert_eq!(messages(&p, "bob"), Vec::<Vec<u8>>::new());
+    }
+    let well = FanoutMessage::proposal(2, &remove, std::slice::from_ref(&change)).unwrap();
+    assert_eq!(notify(&router, &well).await, StatusCode::CREATED);
+    assert_eq!(messages(&p, "bob"), [remove, change]);
 }

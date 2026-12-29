@@ -7,8 +7,10 @@
 //! - **Anything else** (a Commit, proposals, an application message) is queued, as its MLSMessage, for every member of the
 //!   room here, in the order it arrives, with the FanoutMessage `timestamp` (when the room's hub accepted it) and, for
 //!   an application message, the `Frank` its tail carries. The Frank is kept as the bytes the room's hub sent and is
-//!   never decoded, verified or rebuilt here: the client verifies it. When the room has no member here, the `notify`
-//!   is refused (`no-local-member`) before anything is recorded, so it is never accepted and delivered to nobody.
+//!   never decoded, verified or rebuilt here: the client verifies it. The proposals a tail carries (`moreProposals`,
+//!   `externalProposals`) follow as messages of their own, and a member gets the whole set or none of it: the Commit that
+//!   takes a leave in names each of its proposals. When the room has no member here, the `notify` is refused
+//!   (`no-local-member`) before anything is recorded, so it is never accepted and delivered to nobody.
 //!
 //! A `notify` whose body was already accepted from the hub is answered 201 and changes nothing (§5.5). So is one whose
 //! FanoutMessage, timestamp aside, was already delivered for the room, as the same message sent again in another body
@@ -17,8 +19,6 @@
 //! participant list nor its tree, so it cannot tell which user a list index or a leaf is (DIVERGENCES, DIV-5).
 
 use mimi_core::protocol_wire::FanoutMessage;
-use openmls::prelude::tls_codec::Deserialize as _;
-use openmls::prelude::MlsMessageIn;
 use sha2::{Digest, Sha256};
 
 use crate::notify_source::VerifiedNotifySource;
@@ -34,20 +34,6 @@ pub enum FollowedDelivery {
     Duplicate,
     /// No user of this provider is a member of the room: refused, nothing recorded.
     NoLocalMember,
-}
-
-/// The MLSMessage at the start of a FanoutMessage's `message_and_tail`, without the tail. `None` when its end cannot be
-/// found, which the decoder that accepted the FanoutMessage already rules out.
-fn message_of(message_and_tail: &[u8]) -> Option<&[u8]> {
-    std::panic::catch_unwind(|| {
-        let mut rest = message_and_tail;
-        MlsMessageIn::tls_deserialize(&mut rest)
-            .ok()
-            .map(|_| message_and_tail.len() - rest.len())
-    })
-    .ok()
-    .flatten()
-    .map(|end| &message_and_tail[..end])
 }
 
 impl Provider {
@@ -111,15 +97,12 @@ impl Provider {
             }
             return Ok(FollowedDelivery::Delivered(users.len()));
         }
-        // An application message is split into its MLSMessage and its Frank's bytes; anything else keeps no tail.
-        let (message, frank) = match fanout.application_parts() {
-            Ok(Some(parts)) => (parts.message, parts.frank),
-            _ => (
-                message_of(&fanout.message_and_tail).unwrap_or(&fanout.message_and_tail),
-                None,
-            ),
-        };
-        let carried = if crate::submit::is_application_message(message) {
+        let messages = fanout.messages()?;
+        let frank = fanout.application_parts()?.and_then(|parts| parts.frank);
+        let carried = if messages
+            .first()
+            .is_some_and(|message| crate::submit::is_application_message(message))
+        {
             Carried::Application
         } else {
             Carried::Handshake
@@ -131,7 +114,7 @@ impl Provider {
         };
         // A member whose queue refuses the message is skipped (and logged); the others still get it.
         let (queued, _skipped) =
-            self.queue_for_members(members, room_uri, &[message], acceptance, now_unix)?;
+            self.queue_for_members(members, room_uri, &messages, acceptance, now_unix)?;
         Ok(FollowedDelivery::Delivered(queued))
     }
 }

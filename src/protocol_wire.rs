@@ -1792,55 +1792,16 @@ impl HandshakeBundle {
                 })
             }
             openmls::prelude::ContentType::Proposal => {
-                // Same class of bug as elsewhere in this module: one outer window bounds a run of
-                // self-delimiting MLSMessage objects, not individually length-prefixed blobs.
-                // Bound the input to the declared window before decoding it.
-                let (bounded, rest) =
-                    bounded_run_input(cursor, "moreProposals", MAX_RUN_AGGREGATE_BYTES)?;
-                let (window, _tail) = VLBytes::tls_deserialize_bytes(bounded)
-                    .map_err(|e| codec_err("moreProposals", e))?;
-                if !rest.is_empty() {
+                let (more, len) = proposals_of(cursor, "moreProposals")?;
+                if len != cursor.len() {
                     return Err(WireError::Trailing {
                         what: "HandshakeBundle(proposal)",
-                        n: rest.len(),
+                        n: cursor.len() - len,
                     });
-                }
-                let window = window.as_slice();
-                let mut offset = 0usize;
-                let mut wrapped = Vec::new();
-                let mut budget = RunBudget::new();
-                while offset < window.len() {
-                    let slice = &window[offset..];
-                    // A proposal that is an AppDataUpdate is sized through its rewritten form, as the first one is.
-                    let normalized = crate::commit_wire::normalize_app_data_updates(slice)?;
-                    let readable: &[u8] = normalized.as_ref().map_or(slice, |n| n.bytes.as_slice());
-                    let readable_len =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            let mut c: &[u8] = readable;
-                            MlsMessageIn::tls_deserialize(&mut c).map(|_| readable.len() - c.len())
-                        }))
-                        .map_err(|_| WireError::Codec {
-                            what: "moreProposals[]",
-                            detail: "malformed MLSMessage (decoder panicked)".into(),
-                        })?
-                        .map_err(|e| WireError::MlsMessage(format!("{e:?}")))?;
-                    let consumed = match &normalized {
-                        Some(n) => usize::try_from(readable_len as isize - n.delta)
-                            .ok()
-                            .filter(|&used| used <= slice.len())
-                            .ok_or_else(|| WireError::Codec {
-                                what: "moreProposals[]",
-                                detail: "the rewritten proposal's end does not map back".into(),
-                            })?,
-                        None => readable_len,
-                    };
-                    budget.record("moreProposals[]", consumed)?;
-                    wrapped.push(window[offset..offset + consumed].to_vec());
-                    offset += consumed;
                 }
                 Ok(Self::Proposal {
                     proposal_or_commit,
-                    more_proposals: wrapped,
+                    more_proposals: more.into_iter().map(<[u8]>::to_vec).collect(),
                 })
             }
             other => Err(WireError::MlsMessage(format!(
@@ -2186,6 +2147,28 @@ impl FanoutMessage {
         ))
     }
 
+    /// Every MLSMessage a client of the room is to be handed, in order, each exactly its own bytes (§5.5): the message,
+    /// and after it the proposals of its tail, a proposal's `moreProposals` or a Commit's `externalProposals`, which are of
+    /// the epoch that Commit begins. A later Commit names each of them, so a client that lacks one cannot follow it.
+    pub fn messages(&self) -> Result<Vec<&[u8]>, WireError> {
+        let (message_len, kind) = message_split(&self.message_and_tail)?;
+        let (message, tail) = self.message_and_tail.split_at(message_len);
+        let mut messages = vec![message];
+        if let MessageKind::Content(content_type) = kind {
+            if let Some(what) = proposals_tail(content_type) {
+                let (proposals, len) = proposals_of(tail, what)?;
+                if len != tail.len() {
+                    return Err(WireError::Trailing {
+                        what: "FanoutMessage",
+                        n: tail.len() - len,
+                    });
+                }
+                messages.extend(proposals);
+            }
+        }
+        Ok(messages)
+    }
+
     /// An application message's MLSMessage and the encoded `Frank` its tail carries, as the hub that accepted it sent
     /// them (§5.5: `optional Frank frank`, without its presence tag). `None` when this FanoutMessage carries a Commit, a
     /// proposal or a Welcome. The Frank's bytes are returned as they are, never decoded or rebuilt: a hub passes them
@@ -2208,6 +2191,43 @@ impl FanoutMessage {
             frank: (tail_len > 1).then(|| &tail[1..]),
         }))
     }
+}
+
+/// The name of the list of proposals a FanoutMessage's tail is for an MLSMessage of `content_type`; `None` where it is none.
+const fn proposals_tail(content_type: ContentType) -> Option<&'static str> {
+    match content_type {
+        ContentType::Application => None,
+        ContentType::Proposal => Some("moreProposals"),
+        ContentType::Commit => Some("externalProposals"),
+    }
+}
+
+/// The proposals of the list `what` (`MLSMessage what<V>`) at the start of `tail`, in order, and the bytes the list takes,
+/// its length prefix included. One outer window bounds a run of self-delimiting MLSMessages. An entry that is no proposal
+/// is refused, and the list with it.
+fn proposals_of<'a>(
+    tail: &'a [u8],
+    what: &'static str,
+) -> Result<(Vec<&'a [u8]>, usize), WireError> {
+    let (bounded, _) = bounded_run_input(tail, what, MAX_RUN_AGGREGATE_BYTES)?;
+    let (_, prefix) = read_declared_length(bounded, what, MAX_RUN_AGGREGATE_BYTES)?;
+    let mut rest = &bounded[prefix..];
+    let mut proposals = Vec::new();
+    let mut budget = RunBudget::new();
+    while !rest.is_empty() {
+        let (len, kind) = message_split(rest)?;
+        if kind != MessageKind::Content(ContentType::Proposal) {
+            return Err(WireError::Codec {
+                what,
+                detail: "an entry is no proposal".into(),
+            });
+        }
+        budget.record(what, len)?;
+        let (proposal, after) = rest.split_at(len);
+        proposals.push(proposal);
+        rest = after;
+    }
+    Ok((proposals, bounded.len()))
 }
 
 /// An application message's FanoutMessage taken apart ([`FanoutMessage::application_parts`]): its MLSMessage, and the
@@ -2284,8 +2304,9 @@ fn vl_len(bytes: &[u8], what: &'static str) -> Result<usize, WireError> {
 fn content_tail_len(content_type: ContentType, tail: &[u8]) -> Result<usize, WireError> {
     match content_type {
         ContentType::Application => optional_frank_len(tail),
-        ContentType::Proposal => vl_len(tail, "moreProposals"),
-        ContentType::Commit => vl_len(tail, "externalProposals"),
+        // Read, not only measured, so a list that isn't one refuses the message before anything of it is delivered.
+        ContentType::Proposal => Ok(proposals_of(tail, "moreProposals")?.1),
+        ContentType::Commit => Ok(proposals_of(tail, "externalProposals")?.1),
     }
 }
 
