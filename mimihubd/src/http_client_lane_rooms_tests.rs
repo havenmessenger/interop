@@ -6,7 +6,9 @@ use base64::Engine;
 
 use super::client_lane_tests::{call, lane, lane_over, lane_with, signed};
 use super::tests::bundle_of;
-use super::update_leave_tests::{bobs_leave, bundle, by_value_change, commit_of, list_change};
+use super::update_leave_tests::{
+    bobs_leave, bundle, by_reference, by_value_change, commit_of, list_change,
+};
 use crate::client_lane_rooms::{LaneRoomProfile, ROLE_ADMIN, ROLE_MEMBER};
 
 const ALICE: &str = "mimi://havenmessenger.com/u/alice";
@@ -289,6 +291,69 @@ async fn a_leave_on_the_lane_is_its_senders_own() {
     assert_eq!(
         body["answer"], "success",
         "PLANT-LANE-UPDATE-REQUESTER: Bob's own leave on the lane was refused: {body}"
+    );
+}
+
+/// A Commit the hub refuses for its proposals is answered with their names, so the client knows what to do: take in the one
+/// it left out, or let go of the one the hub doesn't hold.
+///
+/// Revert check: answer with the words alone, and a client that lacks a proposal can't tell which (PLANT-LANE-NAMES-NONE).
+#[tokio::test]
+async fn a_commit_refused_for_its_proposals_is_told_which() {
+    let l = lane("named");
+    // Alice's Commits here are hand-built: no tree could take them.
+    l.provider.lock().unwrap().policy.untracked_rooms = crate::policy::UntrackedRooms::Accept;
+    let room = alices_room(&l).await;
+    let update = |bytes: &[u8]| {
+        format!(
+            r#"{{"room":"{room}","update":"{}"}}"#,
+            STANDARD.encode(bytes)
+        )
+    };
+    let adds = |epoch: u64, user: &str| {
+        bundle_of(commit_of(
+            epoch,
+            &[by_value_change(&list_change(&[user], &[]))],
+        ))
+    };
+    let (_, body) = call(
+        &l.router,
+        signed(&l.key, "update", ALICE, &update(&adds(0, BOB))),
+    )
+    .await;
+    assert_eq!(body["answer"], "success", "{body}");
+    let (messages, _, _) = bobs_leave();
+    let leave = update(&bundle(&messages));
+    let (_, body) = call(&l.router, signed(&l.key, "update", BOB, &leave)).await;
+    assert_eq!(body["answer"], "success", "{body}");
+
+    let names = |messages: &[Vec<u8>]| -> Vec<serde_json::Value> {
+        messages
+            .iter()
+            .map(|message| {
+                let read = mimi_core::commit_wire::decode_proposal_message(message).unwrap();
+                STANDARD.encode(read.reference).into()
+            })
+            .collect()
+    };
+    let (_, body) = call(
+        &l.router,
+        signed(&l.key, "update", ALICE, &update(&adds(1, DAVE))),
+    )
+    .await;
+    assert_eq!(body["answer"], "invalidProposal", "{body}");
+    assert_eq!(
+        body["proposals"].as_array(),
+        Some(&names(&messages)),
+        "PLANT-LANE-NAMES-NONE: what the Commit leaves out"
+    );
+    let unknown = [7; 32];
+    let naming = bundle_of(commit_of(1, &[by_reference(&unknown)]));
+    let (_, body) = call(&l.router, signed(&l.key, "update", ALICE, &update(&naming))).await;
+    assert_eq!(
+        body["proposals"],
+        serde_json::json!([STANDARD.encode(unknown)]),
+        "PLANT-LANE-NAMES-NONE: what the hub doesn't hold: {body}"
     );
 }
 

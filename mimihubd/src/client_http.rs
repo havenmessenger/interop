@@ -722,6 +722,10 @@ enum UpdateAnswer {
     },
     InvalidProposal {
         description: String,
+        /// The proposals at fault, each by its `ProposalRef` in base64, when the hub names any (protocol-07 §5.3): one the
+        /// Commit names and the hub does not hold, or one the hub holds and the Commit leaves out.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        proposals: Vec<String>,
     },
 }
 
@@ -772,9 +776,14 @@ fn update_answer_json(
             description: error_description,
         },
         UpdateRoomResponse::InvalidProposal {
-            error_description, ..
+            error_description,
+            invalid_proposals,
         } => UpdateAnswer::InvalidProposal {
             description: error_description,
+            proposals: invalid_proposals
+                .iter()
+                .map(|name| STANDARD.encode(name))
+                .collect(),
         },
     })
     .into_response()

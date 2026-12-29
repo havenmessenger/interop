@@ -181,7 +181,7 @@ pub(super) fn bundle(messages: &[Vec<u8>]) -> Vec<u8> {
     .unwrap()
 }
 
-fn by_reference(reference: &[u8]) -> Vec<u8> {
+pub(super) fn by_reference(reference: &[u8]) -> Vec<u8> {
     [vec![2], vl(reference)].concat()
 }
 

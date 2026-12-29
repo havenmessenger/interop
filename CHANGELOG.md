@@ -6,6 +6,11 @@ are in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Unreleased
 
+### Added
+- mimihubd: the client lane's `invalidProposal` answer names the proposals at fault in `proposals`, as the wire's does. A
+  client learns which one its Commit left out, or which one the hub no longer holds. A client that reads only
+  `description` is unaffected.
+
 ### Fixed
 - mimihubd: a room takes its next Commit when more is held about one device or one user than one Commit can carry. Two
   devices of a user leaving at once, a leave sent twice, or a device that renewed its leaf and then left stopped every

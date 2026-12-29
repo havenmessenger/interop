@@ -333,7 +333,8 @@ pub struct RoomEpochAnswer {
 
 /// `update`: an UpdateRequest as the wire carries it (a Commit bundle, or a leave's proposals), base64. Its answer is
 /// the wire's (`success` with `epoch`, `wrongEpoch` with `current_epoch`, `notAllowed`, `invalidProposal` with a
-/// `description`), read as JSON.
+/// `description`), read as JSON. `invalidProposal` has `proposals` too when the hub names those at fault, each by its
+/// `ProposalRef` in base64: one the Commit names is not held any more, and one it doesn't name is held and left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateRequest {

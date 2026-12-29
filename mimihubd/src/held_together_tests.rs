@@ -121,22 +121,15 @@ fn a_leave_sent_again_is_kept_once_in_the_hubs_group_too() {
     assert_eq!(hub_list(&p), [uri("alice"), uri("carol"), uri("dave")]);
 }
 
-/// Alice removes Bob while an Update of his is held: her Commit can't carry both.
-///
-/// Revert check: demand the Update of a leaf the Commit removes itself, and Bob keeps himself in by sending one every
-/// quarter of an hour (PLANT-UPDATE-HOLDS-OFF-A-REMOVAL).
-#[test]
-fn a_held_update_does_not_keep_its_sender_in_the_room() {
-    let p = Provider::in_memory("hub.example").unwrap();
-    let mut room = tracked_room(&p);
-    let update = bob_renews(&p, &mut room);
-    keep(&mut room, 0, &[update]);
+/// Alice's Commit that takes the member at `member`, of the tree and of the list, out by value and carries by reference what
+/// her group holds.
+fn alice_removes(room: &mut Room, member: u32) -> Vec<u8> {
     let (alice, group) = (&room.members[0], &mut room.groups[0]);
     let mut stage = group
         .commit_builder()
-        .propose_removals([LeafNodeIndex::new(1)])
+        .propose_removals([LeafNodeIndex::new(member)])
         .add_proposals([Proposal::AppDataUpdate(Box::new(
-            AppDataUpdateProposal::update(PARTICIPANT_LIST_COMPONENT, removing(1)),
+            AppDataUpdateProposal::update(PARTICIPANT_LIST_COMPONENT, removing(member)),
         ))])
         .load_psks(alice.provider.storage())
         .unwrap();
@@ -157,7 +150,38 @@ fn a_held_update_does_not_keep_its_sender_in_the_room() {
         .stage_commit(&alice.provider)
         .unwrap()
         .into_contents();
-    apply(&p, &commit.tls_serialize_detached().unwrap())
-        .expect("PLANT-UPDATE-HOLDS-OFF-A-REMOVAL: Alice may remove Bob");
+    commit.tls_serialize_detached().unwrap()
+}
+
+/// Alice removes Bob while an Update of his is held: her Commit can't carry both.
+///
+/// Revert check: demand the Update of a leaf the Commit removes itself, and Bob keeps himself in by sending one every
+/// quarter of an hour (PLANT-UPDATE-HOLDS-OFF-A-REMOVAL).
+#[test]
+fn a_held_update_does_not_keep_its_sender_in_the_room() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = tracked_room(&p);
+    let update = bob_renews(&p, &mut room);
+    keep(&mut room, 0, &[update]);
+    let commit = alice_removes(&mut room, 1);
+    apply(&p, &commit).expect("PLANT-UPDATE-HOLDS-OFF-A-REMOVAL: Alice may remove Bob");
     assert_eq!(hub_list(&p), [uri("alice"), uri("carol"), uri("dave")]);
+}
+
+/// Bob's leave is held when Alice removes Carol: one Commit takes Bob out by reference and Carol by value, each with their
+/// entry of the list. Alice doesn't have to commit Bob's leave first.
+///
+/// Revert check: take a held change for a second one beside hers, and whoever proposes something in time keeps Carol in
+/// (PLANT-REMOVAL-WAITS-FOR-A-LEAVE).
+#[test]
+fn a_removal_by_value_goes_beside_a_held_leave() {
+    let p = Provider::in_memory("hub.example").unwrap();
+    let mut room = tracked_room(&p);
+    let leave = leave(&mut room, 1);
+    p.hold_leave_proposals(ROOM, Some(&peer()), leave.iter(), NOW)
+        .unwrap();
+    keep(&mut room, 0, &leave);
+    let commit = alice_removes(&mut room, 2);
+    apply(&p, &commit).expect("PLANT-REMOVAL-WAITS-FOR-A-LEAVE: both go in one Commit");
+    assert_eq!(hub_list(&p), [uri("alice"), uri("dave")]);
 }
