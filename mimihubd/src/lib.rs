@@ -2186,8 +2186,8 @@ impl Provider {
     /// The hub verifies no proposal's signature (it holds no group state), so what it requires a Commit to include is
     /// bounded by who asked: every user the change removes is one the requester speaks for (a peer: a user of a provider
     /// its proof authenticates; a lane user: itself, see `requester.rs`). A
-    /// `Remove` is a leaf index the hub cannot map to a user (it holds no ratchet tree), so it is not bound to a provider;
-    /// the room's bounds on what it holds (`store::MAX_PENDING_PROPOSALS_PER_ROOM`, the byte bounds) and their expiry
+    /// `Remove` is a leaf index, which the hub maps to a user only in a room whose tree it keeps; in any other it is not
+    /// bound to a provider, and the room's bounds on what it holds (`store::MAX_PENDING_PROPOSALS_PER_ROOM`, the byte bounds) and their expiry
     /// (`store::PROPOSAL_TTL_SECS`) bound what a leave can make the next Commit carry. Members verify each proposal before
     /// committing it, so one they cannot verify holds the room's Commits at that epoch until it expires.
     ///
@@ -2199,7 +2199,9 @@ impl Provider {
     /// change, since a Commit of `Remove`s alone is not one this hub reads and holding them would hold the room); a peer with
     /// no certificate (`notAllowed`); another epoch than the room's (`wrongEpoch` naming it, so a leave replayed after its
     /// Commit says so whatever its indices name now); a removed index past the room's list (`invalidProposal`) or a
-    /// removed user the requester does not speak for (`notAllowed`, as a room this hub does not host); a message or a room's held
+    /// removed user the requester does not speak for (`notAllowed`, as a room this hub does not host); in a room whose tree
+    /// this hub keeps, `Remove`s that are not exactly the clients of the users the change takes off (`notAllowed`: "the
+    /// removal of every device of its user, itself included", protocol-07 §3.5); a message or a room's held
     /// proposals past their bounds (`notAllowed` saying so).
     ///
     /// Answers the messages it holds now, which are the ones to hand out: what is held already, as when two devices of one
@@ -2310,6 +2312,15 @@ impl Provider {
         {
             let messages: Vec<&[u8]> = sent.iter().map(|(_, message)| message.as_slice()).collect();
             let verified = self.verify_tracked_proposals(room_uri, &tracking, &messages)?;
+            let leaving: Vec<String> = change
+                .removed_indices
+                .iter()
+                .filter_map(|index| rows.get(*index as usize))
+                .map(|row| row.member_uri.clone())
+                .collect();
+            if !verified.remove_every_client_of(&leaving) {
+                return Err(UpdateRefusal::NotAllowed);
+            }
             let proposer = verified
                 .senders
                 .get(change_at)

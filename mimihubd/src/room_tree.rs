@@ -554,6 +554,32 @@ impl VerifiedProposals {
         ))
     }
 
+    /// Whether the Removes among them name exactly the clients `users` have in the room: each one, and no leaf besides.
+    pub(crate) fn remove_every_client_of(&self, users: &[String]) -> bool {
+        let named: std::collections::BTreeSet<u32> = self
+            .queued
+            .iter()
+            .filter_map(|queued| match queued.proposal() {
+                openmls::prelude::Proposal::Remove(remove) => Some(remove.removed().u32()),
+                _ => None,
+            })
+            .collect();
+        let users: Vec<String> = users
+            .iter()
+            .map(|user| mimi_core::uri::canonical(user))
+            .collect();
+        let theirs = self
+            .group
+            .members()
+            .filter(|member| {
+                user_uri(&member.credential, &member.signature_key)
+                    .is_some_and(|user| users.contains(&user))
+            })
+            .map(|member| member.index.u32())
+            .collect();
+        named == theirs
+    }
+
     /// Queue every proposal in the room's group.
     pub(crate) fn queue(
         self,

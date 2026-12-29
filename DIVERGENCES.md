@@ -444,8 +444,9 @@ on the wire.
   adds or removes a client by value, or carries any other change, goes through the rules for a change.
 - **A member leaving (-07 §3.5).** A leaving client cannot remove its own devices, so it sends its proposals to the hub:
   an `update` whose bundle is proposals (`proposalOrCommit` and `moreProposals`) is a leave. The hub takes one
-  participant-list change that only removes participants, with `Remove`s, all member-sent `PublicMessage`s, and holds
-  them, each named by its `ProposalRef` (RFC 9420 §5.2, SHA-256 under 0x0001) and kept as sent. The change may arrive as
+  participant-list change that only removes participants, with `Remove`s, all member-sent `PublicMessage`s. In a room
+  whose tree it keeps, the `Remove`s name exactly the clients of the users the change takes off, as -07 §3.5 has a leaving
+  client propose; any other leave is `notAllowed`. It holds them, each named by its `ProposalRef` (RFC 9420 §5.2, SHA-256 under 0x0001) and kept as sent. The change may arrive as
   the AppDataUpdate for `0x0022` or as `0xF7A0`. The next Commit at that epoch must include every held proposal by
   reference (RFC 9420 §12.4: a proposal from another member is included by reference). A reference to nothing held for
   the Commit's epoch, a reference named twice, or a held proposal left out is `invalidProposal`, with those

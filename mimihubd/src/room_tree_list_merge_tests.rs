@@ -71,9 +71,17 @@ struct Room {
 /// Alice's room with Bob, Carol and Dave added in one Commit and joined, listed in that order, and the hub seeded after
 /// that Commit.
 fn tracked_room(p: &Provider) -> Room {
-    let members: Vec<Member> = NAMES.iter().map(|name| Member::new(&uri(name))).collect();
+    tracked_room_of(p, &NAMES)
+}
+
+/// [`tracked_room`] with one client for each of `names`, in that order in the tree; a name given twice is one user with two.
+fn tracked_room_of(p: &Provider, names: &[&str]) -> Room {
+    let members: Vec<Member> = names.iter().map(|name| Member::new(&uri(name))).collect();
+    let mut users = names.to_vec();
+    let mut seen = std::collections::BTreeSet::new();
+    users.retain(|name| seen.insert(*name));
     let list = ParticipantListData {
-        participants: NAMES
+        participants: users
             .iter()
             .enumerate()
             .map(|(at, name)| UserRolePair {
@@ -419,3 +427,6 @@ fn a_commit_touching_one_user_twice_is_refused_at_the_hub() {
 
 #[path = "held_together_tests.rs"]
 mod held_together;
+
+#[path = "whole_leave_tests.rs"]
+mod whole_leave;
